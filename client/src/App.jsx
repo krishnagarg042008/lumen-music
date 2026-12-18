@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { AlertCircle } from 'lucide-react';
+import { Analytics } from '@vercel/analytics/react';
 import LiquidBackground from './components/LiquidBackground';
 import SpotlightSearch from './components/SpotlightSearch';
 import AlbumStage from './components/AlbumStage';
@@ -955,6 +956,7 @@ export default function App() {
           onInstallPWA={handleInstallPWA}
         />
       )}
+      <Analytics />
     </div>
   );
 }
