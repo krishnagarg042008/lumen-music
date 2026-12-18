@@ -49,6 +49,20 @@ const FALLBACK_PALETTE = {
   tertiary: '14, 165, 233',
 };
 
+const SOFT_RADIAL_MASK = {
+  maskImage:
+    'radial-gradient(ellipse 74% 72% at 50% 50%, #000 54%, rgba(0,0,0,0.45) 78%, transparent 100%)',
+  WebkitMaskImage:
+    'radial-gradient(ellipse 74% 72% at 50% 50%, #000 54%, rgba(0,0,0,0.45) 78%, transparent 100%)',
+};
+
+const SOFT_EDGE_FADE_MASK = {
+  maskImage:
+    'linear-gradient(to right, transparent 0%, #000 10%, #000 90%, transparent 100%)',
+  WebkitMaskImage:
+    'linear-gradient(to right, transparent 0%, #000 10%, #000 90%, transparent 100%)',
+};
+
 function formatTagTime(secs) {
   const s = Math.max(0, Math.floor(secs || 0));
   const m = Math.floor(s / 60);
@@ -257,7 +271,7 @@ const ActiveWordRenderer = memo(function ActiveWordRenderer({
   return line.text;
 });
 
-// ---------------- 1. SILK WAVE RIBBON STAGE (VIDEO 1 PART 1) ----------------
+// ---------------- 1. SILK WAVE RIBBON STAGE ----------------
 const WaveRibbonStage = memo(function WaveRibbonStage({
   syncedLines,
   clockRef,
@@ -323,7 +337,7 @@ const WaveRibbonStage = memo(function WaveRibbonStage({
     let phase = 0;
 
     function computeWaveY(px, w, h, ph) {
-      const nx = (px - w / 2) / Math.max(1, w * 0.5); // -1 .. 1
+      const nx = (px - w / 2) / Math.max(1, w * 0.5);
       const baseY = h * 0.58;
       const amp = h * 0.068;
       const crest = -Math.exp(-(nx * nx) * 5.2) * (h * 0.055);
@@ -381,7 +395,6 @@ const WaveRibbonStage = memo(function WaveRibbonStage({
 
       const pRgb = paletteRef.current?.primary || '255, 255, 255';
 
-      // Draw 3 flowing luminous silk strands
       const strands = [
         { phaseOff: 0, yOff: 0, width: 2.1, alpha: 0.92, blur: 16, color: '255, 255, 255' },
         { phaseOff: 0.55, yOff: 4, width: 1.25, alpha: 0.34, blur: 10, color: '255, 255, 255' },
@@ -410,7 +423,6 @@ const WaveRibbonStage = memo(function WaveRibbonStage({
         ctx.stroke();
       }
 
-      // Glowing spark node at center crest
       const centerY = computeWaveY(w / 2, w, h, phase);
       const glow = ctx.createRadialGradient(w / 2, centerY, 0, w / 2, centerY, 24);
       glow.addColorStop(0, 'rgba(255, 255, 255, 1)');
@@ -424,7 +436,6 @@ const WaveRibbonStage = memo(function WaveRibbonStage({
 
       ctx.restore();
 
-      // Position words along the wave tangent
       const curX = scrollXRef.current;
       const focusSpread = cinemaRef.current ? 115 : 88;
       const liftBase = cinemaRef.current ? 16 : 12;
@@ -479,7 +490,10 @@ const WaveRibbonStage = memo(function WaveRibbonStage({
   }, [allWords, windowAnchor]);
 
   return (
-    <div className="relative flex flex-1 items-center justify-center overflow-hidden rounded-3xl select-none">
+    <div
+      style={SOFT_EDGE_FADE_MASK}
+      className="relative flex flex-1 items-center justify-center overflow-hidden select-none"
+    >
       <canvas
         ref={canvasRef}
         className="pointer-events-none absolute inset-0 h-full w-full"
@@ -495,7 +509,7 @@ const WaveRibbonStage = memo(function WaveRibbonStage({
           }}
           onClick={() => onSeek(Math.max(0, w.start - syncOffset))}
           style={{ left: 0, top: 0, opacity: 0 }}
-          className={`absolute cursor-pointer whitespace-nowrap font-bold tracking-[-0.025em] text-white will-change-transform ${
+          className={`absolute cursor-pointer whitespace-nowrap py-1 font-bold leading-normal tracking-[-0.025em] text-white will-change-transform ${
             cinemaMode ? 'text-6xl sm:text-7xl' : 'text-4xl sm:text-5xl'
           }`}
         >
@@ -506,7 +520,7 @@ const WaveRibbonStage = memo(function WaveRibbonStage({
   );
 });
 
-// ---------------- 2. CUTOUT ZINE COLLAGE STAGE (VIDEO 1 PART 2) ----------------
+// ---------------- 2. CUTOUT ZINE COLLAGE STAGE ----------------
 const CONNECTOR_WORDS = new Set([
   'the', 'on', 'in', 'of', 'to', 'a', 'an', 'and', 'or', 'is', 'it', 'at', 'by',
   'for', 'my', 'me', 'ya', 'ka', 'ki', 'ke', 'ko', 'se', 'ne', 'pe', 'ho', 'na',
@@ -579,7 +593,7 @@ const CutoutCollageStage = memo(function CutoutCollageStage({
     activeLineIdx >= 0 ? syncedLines[activeLineIdx + 1] : syncedLines[0];
 
   return (
-    <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden rounded-3xl px-4 select-none">
+    <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden px-4 select-none">
       {!activeLine ? (
         <div className="text-center opacity-50">
           <p className="font-mono-hud text-[10px] tracking-[0.28em] text-white/70">
@@ -670,7 +684,7 @@ const CutoutCollageStage = memo(function CutoutCollageStage({
   );
 });
 
-// ---------------- 3. STAR MAP CONSTELLATION STAGE (VIDEO 2) ----------------
+// ---------------- 3. STAR MAP CONSTELLATION STAGE (SEAMLESS BLEND) ----------------
 function seededRandom(seed) {
   let s = (seed * 1664525 + 1013904223) % 4294967296;
   return () => {
@@ -680,17 +694,22 @@ function seededRandom(seed) {
 }
 
 function buildConstellationLayout(words, chunkSeed) {
-  const rand = seededRandom(chunkSeed + 17);
+  const rand = seededRandom(chunkSeed + 29);
   const placed = [];
 
   for (let i = 0; i < words.length; i++) {
-    let best = { nx: 0.5, ny: 0.5 };
+    let best = { nx: 0.5, ny: 0.44 };
     let bestScore = -Infinity;
     const prev = placed[i - 1];
 
-    for (let c = 0; c < 24; c++) {
-      const nx = 0.14 + rand() * 0.72;
-      const ny = 0.18 + rand() * 0.58;
+    // Gentle left-to-right / organic arc drift so lines never tangle into messy sharp zig-zags
+    const progress = words.length > 1 ? i / (words.length - 1) : 0.5;
+    const idealX = 0.16 + progress * 0.68;
+
+    for (let c = 0; c < 30; c++) {
+      const jitterX = (rand() - 0.5) * 0.32;
+      const nx = Math.max(0.15, Math.min(0.85, idealX + jitterX));
+      const ny = 0.17 + rand() * 0.52; // Keeps safe headroom at bottom for big active label
 
       let minDist = 1;
       for (const p of placed) {
@@ -698,11 +717,11 @@ function buildConstellationLayout(words, chunkSeed) {
         if (d < minDist) minDist = d;
       }
 
-      let score = minDist;
+      let score = minDist * 1.35;
       if (prev) {
         const stepDist = Math.hypot((nx - prev.nx) * 1.25, ny - prev.ny);
-        // Prefer graceful medium constellation hops (not tiny, not extreme corner-to-corner)
-        if (stepDist >= 0.18 && stepDist <= 0.52) score += 0.12;
+        if (stepDist >= 0.17 && stepDist <= 0.36) score += 0.22;
+        else if (stepDist > 0.48) score -= 0.25;
       }
 
       if (score > bestScore) {
@@ -732,7 +751,20 @@ const ConstellationStage = memo(function ConstellationStage({
   const [activeGlobalIdx, setActiveGlobalIdx] = useState(-1);
   const activeIdxRef = useRef(-1);
 
-  // Group words into constellations of ~10-14 words (breaking cleanly at line ends)
+  // Subtle ambient background dust stars (transparent, feathered at edges)
+  const ambientDust = useMemo(() => {
+    const rand = seededRandom(409);
+    return Array.from({ length: 34 }, (_, i) => ({
+      id: i,
+      nx: 0.08 + rand() * 0.84,
+      ny: 0.08 + rand() * 0.84,
+      r: 0.6 + rand() * 1.15,
+      op: 0.12 + rand() * 0.32,
+      tinted: i % 4 === 0,
+    }));
+  }, []);
+
+  // Group words into breathable constellations of ~8-10 words
   const { allWords, chunks } = useMemo(() => {
     const flat = [];
     const groups = [];
@@ -740,7 +772,7 @@ const ConstellationStage = memo(function ConstellationStage({
 
     for (let li = 0; li < syncedLines.length; li++) {
       const words = extractLineWords(syncedLines[li]);
-      if (current.length > 0 && current.length + words.length > 13) {
+      if (current.length > 0 && current.length + words.length > 10) {
         groups.push(current);
         current = [];
       }
@@ -758,7 +790,9 @@ const ConstellationStage = memo(function ConstellationStage({
     }
     if (current.length) groups.push(current);
 
-    const laidOut = groups.map((g, gi) => buildConstellationLayout(g, gi * 97 + g.length));
+    const laidOut = groups.map((g, gi) =>
+      buildConstellationLayout(g, gi * 97 + g.length)
+    );
     return { allWords: flat, chunks: laidOut };
   }, [syncedLines]);
 
@@ -781,7 +815,6 @@ const ConstellationStage = memo(function ConstellationStage({
     setActiveGlobalIdx(-1);
   }, [allWords]);
 
-  // Only triggers React update when the active word index actually changes
   useEffect(() => {
     const syncWord = () => {
       const eff = readClockTime(clockRef) + syncOffset;
@@ -810,156 +843,175 @@ const ConstellationStage = memo(function ConstellationStage({
     ? activeChunk.filter((s) => s.globalIdx <= activeWord.globalIdx)
     : [];
 
-  // Build sequential constellation path + subtle geometric cross-chords
+  // Clean sequential constellation edges (no tangled triangles)
   const edges = useMemo(() => {
     const list = [];
     for (let i = 1; i < visibleStars.length; i++) {
       const a = visibleStars[i - 1];
       const b = visibleStars[i];
+      const age = visibleStars.length - 1 - i;
       list.push({
         key: `seq-${a.globalIdx}-${b.globalIdx}`,
         x1: a.nx * box.w,
         y1: a.ny * box.h,
         x2: b.nx * box.w,
         y2: b.ny * box.h,
-        primary: true,
         latest: i === visibleStars.length - 1,
+        opacity: i === visibleStars.length - 1 ? 0.65 : Math.max(0.14, 0.34 - age * 0.035),
       });
-
-      if (i >= 3) {
-        const c = visibleStars[i - 3];
-        const dist = Math.hypot(b.nx - c.nx, b.ny - c.ny);
-        if (dist < 0.56) {
-          list.push({
-            key: `tri-${c.globalIdx}-${b.globalIdx}`,
-            x1: c.nx * box.w,
-            y1: c.ny * box.h,
-            x2: b.nx * box.w,
-            y2: b.ny * box.h,
-            primary: false,
-            latest: false,
-          });
-        }
-      }
     }
     return list;
   }, [visibleStars, box]);
 
+  const activeStarCoords = activeWord
+    ? visibleStars[visibleStars.length - 1]
+    : null;
+
   return (
     <div
       ref={containerRef}
-      className="relative flex flex-1 items-center justify-center overflow-hidden rounded-3xl select-none"
-      style={{
-        background:
-          'radial-gradient(circle at 50% 50%, rgba(255,255,255,0.03) 0%, rgba(5,5,9,0.55) 75%, transparent 100%)',
-      }}
+      className="relative flex flex-1 items-center justify-center overflow-visible select-none"
     >
+      {/* Soft edge-feathered night-sky SVG layer (100% transparent, blends straight into LiquidBackground) */}
+      <svg
+        width={box.w}
+        height={box.h}
+        style={SOFT_RADIAL_MASK}
+        className="pointer-events-none absolute inset-0 h-full w-full"
+      >
+        <defs>
+          <radialGradient id="lumenConstellationAura">
+            <stop offset="0%" stopColor={`rgb(${palette.primary})`} stopOpacity="0.42" />
+            <stop offset="45%" stopColor={`rgb(${palette.secondary})`} stopOpacity="0.16" />
+            <stop offset="100%" stopColor={`rgb(${palette.primary})`} stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id="lumenStarCore">
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="1" />
+            <stop offset="35%" stopColor={`rgb(${palette.primary})`} stopOpacity="0.45" />
+            <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+
+        {/* Faint background ambient dust */}
+        {ambientDust.map((d) => (
+          <circle
+            key={d.id}
+            cx={d.nx * box.w}
+            cy={d.ny * box.h}
+            r={d.r}
+            fill={d.tinted ? `rgb(${palette.primary})` : '#ffffff'}
+            fillOpacity={d.op}
+          />
+        ))}
+
+        {/* Soft ambient halo drifting smoothly with the active star */}
+        {activeStarCoords && (
+          <circle
+            cx={activeStarCoords.nx * box.w}
+            cy={activeStarCoords.ny * box.h}
+            r={cinemaMode ? 150 : 115}
+            fill="url(#lumenConstellationAura)"
+            style={{ transition: 'cx 550ms ease-out, cy 550ms ease-out' }}
+          />
+        )}
+
+        {/* Delicate constellation lines */}
+        {edges.map((e) => (
+          <line
+            key={e.key}
+            x1={e.x1}
+            y1={e.y1}
+            x2={e.x2}
+            y2={e.y2}
+            stroke={e.latest ? '#ffffff' : `rgba(255,255,255,0.85)`}
+            strokeWidth={e.latest ? 1.25 : 0.85}
+            strokeOpacity={e.opacity}
+            strokeDasharray={e.latest ? 'none' : '2 3'}
+            strokeLinecap="round"
+          />
+        ))}
+
+        {/* Star nodes */}
+        {visibleStars.map((s, idx) => {
+          const cx = s.nx * box.w;
+          const cy = s.ny * box.h;
+          const isCurrent = s.globalIdx === activeWord.globalIdx;
+          const age = visibleStars.length - 1 - idx;
+          const arm = isCurrent ? (cinemaMode ? 14 : 11) : 4.5;
+
+          return (
+            <g key={s.globalIdx}>
+              {isCurrent && (
+                <>
+                  <circle cx={cx} cy={cy} r={cinemaMode ? 38 : 30} fill="url(#lumenStarCore)" />
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={cinemaMode ? 26 : 20}
+                    fill="none"
+                    stroke="rgba(255,255,255,0.38)"
+                    strokeWidth="0.9"
+                    strokeDasharray="3 4"
+                  />
+                </>
+              )}
+              <path
+                d={`M ${cx} ${cy - arm} L ${cx + arm * 0.22} ${cy - arm * 0.22} L ${cx + arm} ${cy} L ${cx + arm * 0.22} ${cy + arm * 0.22} L ${cx} ${cy + arm} L ${cx - arm * 0.22} ${cy + arm * 0.22} L ${cx - arm} ${cy} L ${cx - arm * 0.22} ${cy - arm * 0.22} Z`}
+                fill="#ffffff"
+                fillOpacity={isCurrent ? 1 : Math.max(0.32, 0.72 - age * 0.06)}
+              />
+            </g>
+          );
+        })}
+      </svg>
+
       {visibleStars.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 opacity-45">
+        <div className="relative z-10 flex flex-col items-center gap-2 opacity-45">
           <span className="text-lg text-white">✦</span>
           <span className="font-mono-hud text-[10px] tracking-[0.26em] text-white/70">
-            CONSTELLATION // STANDBY
+            STAR MAP // STANDBY
           </span>
         </div>
       ) : (
-        <>
-          {/* Constellation Lines & Glowing Stars SVG */}
-          <svg
-            width={box.w}
-            height={box.h}
-            className="pointer-events-none absolute inset-0 h-full w-full"
-          >
-            <defs>
-              <radialGradient id="lumenStarGlow">
-                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
-                <stop offset="35%" stopColor={`rgb(${palette.primary})`} stopOpacity="0.35" />
-                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-              </radialGradient>
-            </defs>
+        visibleStars.map((s, idx) => {
+          const cx = s.nx * box.w;
+          const cy = s.ny * box.h;
+          const isCurrent = s.globalIdx === activeWord.globalIdx;
+          const age = visibleStars.length - 1 - idx;
 
-            {edges.map((e) => (
-              <line
-                key={e.key}
-                x1={e.x1}
-                y1={e.y1}
-                x2={e.x2}
-                y2={e.y2}
-                stroke="#ffffff"
-                strokeWidth={e.latest ? 1.4 : e.primary ? 1 : 0.75}
-                strokeOpacity={e.latest ? 0.78 : e.primary ? 0.42 : 0.18}
-              />
-            ))}
-
-            {visibleStars.map((s) => {
-              const cx = s.nx * box.w;
-              const cy = s.ny * box.h;
-              const isCurrent = s.globalIdx === activeWord.globalIdx;
-              const arm = isCurrent ? (cinemaMode ? 14 : 11) : 5;
-
-              return (
-                <g key={s.globalIdx}>
-                  {isCurrent && (
-                    <>
-                      <circle cx={cx} cy={cy} r={cinemaMode ? 36 : 28} fill="url(#lumenStarGlow)" />
-                      <circle
-                        cx={cx}
-                        cy={cy}
-                        r={cinemaMode ? 32 : 24}
-                        fill="none"
-                        stroke="rgba(255,255,255,0.62)"
-                        strokeWidth="1.2"
-                      />
-                    </>
-                  )}
-                  <path
-                    d={`M ${cx} ${cy - arm} L ${cx + arm * 0.24} ${cy - arm * 0.24} L ${cx + arm} ${cy} L ${cx + arm * 0.24} ${cy + arm * 0.24} L ${cx} ${cy + arm} L ${cx - arm * 0.24} ${cy + arm * 0.24} L ${cx - arm} ${cy} L ${cx - arm * 0.24} ${cy - arm * 0.24} Z`}
-                    fill="#ffffff"
-                    fillOpacity={isCurrent ? 1 : 0.78}
-                  />
-                </g>
-              );
-            })}
-          </svg>
-
-          {/* Clickable Word Labels below each Star */}
-          {visibleStars.map((s) => {
-            const cx = s.nx * box.w;
-            const cy = s.ny * box.h;
-            const isCurrent = s.globalIdx === activeWord.globalIdx;
-
-            return (
-              <button
-                key={s.globalIdx}
-                type="button"
-                onClick={() => onSeek(Math.max(0, s.start - syncOffset))}
-                style={{
-                  left: `${cx}px`,
-                  top: `${cy + (isCurrent ? (cinemaMode ? 44 : 34) : 14)}px`,
-                  transform: 'translate(-50%, 0)',
-                  zIndex: isCurrent ? 30 : 10,
-                  textShadow: isCurrent
-                    ? '0 0 28px rgba(255,255,255,0.5)'
-                    : 'none',
-                }}
-                className={`absolute cursor-pointer whitespace-nowrap transition-all duration-300 ${
-                  isCurrent
-                    ? `font-bold tracking-tight text-white ${
-                        cinemaMode ? 'text-5xl sm:text-6xl' : 'text-3xl sm:text-5xl'
-                      }`
-                    : 'text-xs font-medium text-white/60 hover:text-white'
-                }`}
-              >
-                {s.text}
-              </button>
-            );
-          })}
-        </>
+          return (
+            <button
+              key={s.globalIdx}
+              type="button"
+              onClick={() => onSeek(Math.max(0, s.start - syncOffset))}
+              style={{
+                left: `${cx}px`,
+                top: `${cy + (isCurrent ? (cinemaMode ? 36 : 28) : 13)}px`,
+                transform: `translate(-50%, 0) scale(${isCurrent ? 1 : 0.94})`,
+                opacity: isCurrent ? 1 : Math.max(0.28, 0.62 - age * 0.055),
+                zIndex: isCurrent ? 30 : 10,
+                textShadow: isCurrent
+                  ? `0 0 26px rgba(${palette.primary}, 0.65), 0 2px 18px rgba(0,0,0,0.55)`
+                  : '0 1px 8px rgba(0,0,0,0.4)',
+              }}
+              className={`absolute cursor-pointer whitespace-nowrap py-1 leading-normal transition-all duration-300 ${
+                isCurrent
+                  ? `font-editorial italic text-white ${
+                      cinemaMode ? 'text-5xl sm:text-6xl' : 'text-4xl sm:text-5xl'
+                    }`
+                  : 'text-xs font-medium text-white/75 hover:opacity-100 hover:text-white'
+              }`}
+            >
+              {s.text}
+            </button>
+          );
+        })
       )}
     </div>
   );
 });
 
-// ---------------- KINETIC HYPERSPACE STAGE (EXISTING) ----------------
+// ---------------- 4. KINETIC HYPERSPACE STAGE (SEAMLESS BLEND) ----------------
 function getMicroGlyph(rawWord) {
   const w = (rawWord || '').toLowerCase().replace(/[^a-z\u0900-\u097f]/g, '');
   if (!w) return null;
@@ -1014,7 +1066,7 @@ function MicroGlyphIcon({ type }) {
   );
 }
 
-const STAGGER_PATTERN = [-44, 42, -26, 48, -34, 24, -48, 34];
+const STAGGER_PATTERN = [-62, 58, -36, 68, -46, 38, -66, 50];
 
 const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
   syncedLines,
@@ -1023,6 +1075,7 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
   syncOffset,
   onSeek,
   cinemaMode,
+  palette,
 }) {
   const starCanvasRef = useRef(null);
   const wordNodesRef = useRef(new Map());
@@ -1056,10 +1109,12 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
   const offsetRef = useRef(syncOffset);
   const playingRef = useRef(isPlaying);
   const cinemaRef = useRef(cinemaMode);
+  const paletteRef = useRef(palette);
 
   useEffect(() => { offsetRef.current = syncOffset; }, [syncOffset]);
   useEffect(() => { playingRef.current = isPlaying; }, [isPlaying]);
   useEffect(() => { cinemaRef.current = cinemaMode; }, [cinemaMode]);
+  useEffect(() => { paletteRef.current = palette; }, [palette]);
 
   useEffect(() => {
     animatedIdxRef.current = -1;
@@ -1073,13 +1128,14 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
     const canvas = starCanvasRef.current;
     const ctx = canvas ? canvas.getContext('2d') : null;
 
-    const starCount = 80;
-    const stars = Array.from({ length: starCount }, () => ({
-      x: (Math.random() - 0.5) * 2.2,
-      y: (Math.random() - 0.5) * 2.2,
-      z: Math.random() * 1.4 + 0.1,
+    const starCount = 64;
+    const stars = Array.from({ length: starCount }, (_, i) => ({
+      x: (Math.random() - 0.5) * 2.1,
+      y: (Math.random() - 0.5) * 2.1,
+      z: Math.random() * 1.4 + 0.12,
       pz: 1.5,
-      size: Math.random() * 1.3 + 0.5,
+      size: Math.random() * 1.15 + 0.45,
+      tinted: i % 3 === 0,
     }));
 
     let rafId;
@@ -1102,9 +1158,9 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
         const jump = Math.abs(targetIdx - lastActiveRef.current);
         if (jump > 3 || lastActiveRef.current === -1) {
           animatedIdxRef.current = targetIdx;
-          warpRef.current = 0.55;
+          warpRef.current = 0.48;
         } else {
-          warpRef.current = 1.0;
+          warpRef.current = 0.85;
         }
         lastActiveRef.current = targetIdx;
 
@@ -1117,7 +1173,7 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
 
       const diff = targetIdx - animatedIdxRef.current;
       if (Math.abs(diff) < 0.002) animatedIdxRef.current = targetIdx;
-      else animatedIdxRef.current += diff * 0.21;
+      else animatedIdxRef.current += diff * 0.18;
 
       warpRef.current *= playingRef.current ? 0.89 : 0.84;
       if (warpRef.current < 0.004) warpRef.current = 0;
@@ -1125,6 +1181,7 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
       const curAnim = animatedIdxRef.current;
       const warp = warpRef.current;
       const isCin = cinemaRef.current;
+      const pRgb = paletteRef.current?.primary || '255, 255, 255';
 
       if (canvas && ctx) {
         const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -1140,37 +1197,39 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
           ctx.clearRect(0, 0, w, h);
 
           const cx = w / 2;
-          const cy = h * 0.48;
-          const speed = (playingRef.current ? 0.0024 : 0.0007) + warp * 0.052;
+          const cy = h * 0.5;
+          const speed = (playingRef.current ? 0.002 : 0.0006) + warp * 0.04;
 
           for (let i = 0; i < starCount; i++) {
             const s = stars[i];
             s.pz = s.z;
             s.z -= speed;
 
-            if (s.z <= 0.04) {
-              s.x = (Math.random() - 0.5) * 2.2;
-              s.y = (Math.random() - 0.5) * 2.2;
+            if (s.z <= 0.06) {
+              s.x = (Math.random() - 0.5) * 2.1;
+              s.y = (Math.random() - 0.5) * 2.1;
               s.z = 1.45;
               s.pz = 1.45;
             }
 
-            const sx = cx + (s.x / s.z) * (w * 0.45);
-            const sy = cy + (s.y / s.z) * (h * 0.45);
-            const px = cx + (s.x / s.pz) * (w * 0.45);
-            const py = cy + (s.y / s.pz) * (h * 0.45);
-            const depthAlpha = Math.max(0, Math.min(0.85, (1.4 - s.z) * 0.72));
+            const sx = cx + (s.x / s.z) * (w * 0.42);
+            const sy = cy + (s.y / s.z) * (h * 0.42);
+            const px = cx + (s.x / s.pz) * (w * 0.42);
+            const py = cy + (s.y / s.pz) * (h * 0.42);
+            const depthAlpha = Math.max(0, Math.min(0.65, (1.4 - s.z) * 0.55));
+            const color = s.tinted ? pRgb : '255, 255, 255';
 
-            if (warp > 0.06) {
-              ctx.strokeStyle = `rgba(255, 255, 255, ${(depthAlpha * (0.35 + warp * 0.65)).toFixed(3)})`;
-              ctx.lineWidth = Math.max(0.7, (1.4 - s.z) * s.size);
+            if (warp > 0.08) {
+              ctx.strokeStyle = `rgba(${color}, ${(depthAlpha * (0.28 + warp * 0.55)).toFixed(3)})`;
+              ctx.lineWidth = Math.max(0.6, (1.35 - s.z) * s.size);
+              ctx.lineCap = 'round';
               ctx.beginPath();
               ctx.moveTo(px, py);
               ctx.lineTo(sx, sy);
               ctx.stroke();
             } else {
-              ctx.fillStyle = `rgba(255, 255, 255, ${(depthAlpha * 0.55).toFixed(3)})`;
-              const rad = Math.max(0.6, (1.35 - s.z) * s.size * 0.85);
+              ctx.fillStyle = `rgba(${color}, ${(depthAlpha * 0.48).toFixed(3)})`;
+              const rad = Math.max(0.55, (1.35 - s.z) * s.size * 0.8);
               ctx.beginPath();
               ctx.arc(sx, sy, rad, 0, Math.PI * 2);
               ctx.fill();
@@ -1180,8 +1239,8 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
         }
       }
 
-      const yRange = isCin ? 168 : 132;
-      const xScale = isCin ? 1.25 : 0.92;
+      const yRange = isCin ? 186 : 152;
+      const xScale = isCin ? 1.25 : 0.95;
       const motionSpeed = Math.min(1, Math.abs(diff));
 
       wordNodesRef.current.forEach((el, wordIdx) => {
@@ -1189,7 +1248,7 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
         if (!el || !wordObj) return;
 
         const rel = wordIdx - curAnim;
-        if (rel < -1.15 || rel > 4.6) {
+        if (rel < -1.05 || rel > 3.8) {
           el.style.opacity = '0';
           el.style.pointerEvents = 'none';
           return;
@@ -1200,19 +1259,19 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
         if (rel < 0) {
           const p = Math.min(1, -rel);
           const easeIn = p * p;
-          sc = 1 + easeIn * 3.3;
-          ty = easeIn * (isCin ? 165 : 130);
-          tx = wordObj.exitDrift * easeIn * 78;
-          bl = easeIn * 20;
-          op = Math.max(0, 1 - Math.pow(p, 1.05) * 1.25);
+          sc = 1 + easeIn * 2.6;
+          ty = easeIn * (isCin ? 145 : 115);
+          tx = wordObj.exitDrift * easeIn * 68;
+          bl = easeIn * 18;
+          op = Math.max(0, 1 - Math.pow(p, 1.05) * 1.35);
           zIdx = 30;
         } else {
-          sc = 1 / (1 + rel * 1.12);
-          ty = -(1 - Math.pow(0.54, rel)) * yRange;
-          const xFactor = Math.min(1, rel) * Math.pow(0.84, Math.max(0, rel - 1));
+          sc = 1 / (1 + rel * 1.18);
+          ty = -(1 - Math.pow(0.5, rel)) * yRange;
+          const xFactor = Math.min(1, rel) * Math.pow(0.86, Math.max(0, rel - 1));
           tx = wordObj.staggerX * xScale * xFactor;
-          op = Math.max(0, Math.pow(0.46, rel));
-          bl = rel * 1.15 + (rel < 0.35 ? motionSpeed * 5.5 : 0);
+          op = Math.max(0, Math.pow(0.4, rel));
+          bl = rel * 1.35 + (rel < 0.35 ? motionSpeed * 4.5 : 0);
           zIdx = Math.round(25 - rel * 4);
         }
 
@@ -1220,9 +1279,11 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
         el.style.opacity = op.toFixed(3);
         el.style.filter = bl > 0.15 ? `blur(${bl.toFixed(2)}px)` : 'none';
         el.style.zIndex = String(zIdx);
-        el.style.pointerEvents = rel >= -0.15 && rel <= 3.2 ? 'auto' : 'none';
+        el.style.pointerEvents = rel >= -0.15 && rel <= 2.6 ? 'auto' : 'none';
         el.style.textShadow =
-          Math.abs(rel) < 0.32 ? '0 0 34px rgba(255,255,255,0.48)' : 'none';
+          Math.abs(rel) < 0.32
+            ? `0 0 32px rgba(${pRgb}, 0.55), 0 0 18px rgba(255,255,255,0.32)`
+            : 'none';
       });
     };
 
@@ -1232,21 +1293,25 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
 
   const visibleWords = useMemo(() => {
     const start = Math.max(0, windowAnchor - 2);
-    const end = Math.min(allWords.length, windowAnchor + 6);
+    const end = Math.min(allWords.length, windowAnchor + 5);
     return allWords.slice(start, end);
   }, [allWords, windowAnchor]);
 
   return (
-    <div
-      className="relative flex flex-1 items-center justify-center overflow-hidden rounded-3xl select-none"
-      style={{
-        background:
-          'radial-gradient(circle at 50% 48%, rgba(255,255,255,0.05) 0%, rgba(7,7,11,0.72) 52%, transparent 100%)',
-      }}
-    >
+    <div className="relative flex flex-1 items-center justify-center overflow-hidden select-none">
+      {/* Feathered transparent starfield — melts seamlessly into LiquidBackground */}
       <canvas
         ref={starCanvasRef}
+        style={SOFT_RADIAL_MASK}
         className="pointer-events-none absolute inset-0 h-full w-full"
+      />
+
+      {/* Subtle palette-tinted focal glow behind the active word (no dark box) */}
+      <div
+        className="pointer-events-none absolute h-64 w-64 rounded-full blur-3xl opacity-25"
+        style={{
+          background: `radial-gradient(circle, rgba(${palette.primary}, 0.65), transparent 72%)`,
+        }}
       />
 
       <div className="relative flex h-full w-full items-center justify-center">
@@ -1260,7 +1325,7 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
             }}
             onClick={() => onSeek(Math.max(0, w.start - syncOffset))}
             style={{ opacity: 0 }}
-            className={`absolute flex cursor-pointer items-center justify-center whitespace-nowrap font-bold tracking-[-0.03em] text-white will-change-transform ${
+            className={`absolute flex cursor-pointer items-center justify-center whitespace-nowrap py-2 font-bold leading-normal tracking-[-0.02em] text-white will-change-transform ${
               cinemaMode ? 'text-6xl sm:text-8xl' : 'text-5xl sm:text-7xl'
             }`}
           >
@@ -1787,6 +1852,7 @@ const SyncedLyrics = memo(function SyncedLyrics({
               syncOffset={syncOffset}
               onSeek={onSeek}
               cinemaMode={cinemaMode}
+              palette={palette}
             />
           ) : (
             <div
