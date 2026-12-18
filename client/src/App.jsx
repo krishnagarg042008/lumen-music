@@ -125,7 +125,7 @@ export default function App() {
   useEffect(() => { localStorage.setItem('lumen_offsets', JSON.stringify(offsetsMap)); }, [offsetsMap]);
   useEffect(() => { localStorage.setItem('lumen_wrapped_stats', JSON.stringify(wrappedStats)); }, [wrappedStats]);
 
-  // Batched 15s listening tracker (3x fewer localStorage writes)
+  // Batched 15s listening tracker
   useEffect(() => {
     countedSessionTrackRef.current = null;
   }, [currentTrack?.id]);
@@ -548,7 +548,7 @@ export default function App() {
     };
   }, [currentTrack, ytApiReady, handleNext, loadRadioTracks]);
 
-  // 500ms clock anchor (2x fewer App ticks while 60fps word clock stays silky via performance.now())
+  // 500ms clock anchor
   useEffect(() => {
     const interval = setInterval(() => {
       if (playerReadyRef.current && playerRef.current && isPlaying) {
@@ -706,6 +706,22 @@ export default function App() {
     setActiveView('player');
   }, []);
 
+  // Listening Tarot / Mood Deck applier
+  const handleApplyMoodDeck = useCallback(
+    ({ card, tracks }) => {
+      if (card?.mood) setMood(card.mood);
+      if (card?.lyricStyle) {
+        try {
+          localStorage.setItem('lumen_lyric_style', card.lyricStyle);
+        } catch {}
+      }
+      if (tracks?.length) {
+        handlePlayPlaylist(tracks);
+      }
+    },
+    [handlePlayPlaylist]
+  );
+
   const currentOffset = currentTrack ? offsetsMap[currentTrack.id] || 0 : 0;
 
   const handleAdjustOffset = useCallback((delta) => {
@@ -836,6 +852,7 @@ export default function App() {
             palette={palette}
             onRestoreBackup={handleRestoreBackup}
             onResetWrapped={handleResetWrapped}
+            onApplyMoodDeck={handleApplyMoodDeck}
           />
         </main>
       ) : cinemaMode ? (

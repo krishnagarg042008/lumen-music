@@ -18,6 +18,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from 'lucide-react';
+import MoodDeckModal from './MoodDeckModal';
 
 const WrappedView = lazy(() => import('./WrappedView'));
 
@@ -96,9 +97,11 @@ const DiscoverView = memo(function DiscoverView({
   palette,
   onRestoreBackup,
   onResetWrapped,
+  onApplyMoodDeck,
 }) {
   const [section, setSection] = useState('foryou');
   const [activeMood, setActiveMood] = useState('trending');
+  const [showDeck, setShowDeck] = useState(false);
 
   const [tasteTags, setTasteTags] = useState(loadSavedTastes);
   const [showTuner, setShowTuner] = useState(false);
@@ -200,7 +203,6 @@ const DiscoverView = memo(function DiscoverView({
     if (section === 'foryou') fetchForYou();
   }, [section, fetchForYou]);
 
-  // Fetch Explore Feed (26 fresh tracks from multi-query pools + remembers last shown across Chrome reloads)
   const exploreCacheKey = `${activeMood}|${exploreRefreshSeed}`;
 
   useEffect(() => {
@@ -265,7 +267,6 @@ const DiscoverView = memo(function DiscoverView({
     };
   }, [section, activeMood, exploreCacheKey, onFeaturedChange]);
 
-  // Endless "LOAD MORE TRACKS" for both FOR YOU and EXPLORE
   async function handleLoadMore() {
     if (loadingMore) return;
     setLoadingMore(true);
@@ -401,9 +402,17 @@ const DiscoverView = memo(function DiscoverView({
 
   return (
     <div className="mx-auto flex h-full w-full max-w-6xl flex-col overflow-hidden px-6 pb-24 pt-3 lg:px-10">
+      <MoodDeckModal
+        isOpen={showDeck}
+        onClose={() => setShowDeck(false)}
+        likedSongs={likedSongs}
+        recentSongs={recentSongs}
+        onApplyDeck={onApplyMoodDeck}
+      />
+
       {/* Top Architectural Masthead */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-3.5">
-        <div className="flex flex-wrap items-center gap-6">
+        <div className="flex flex-wrap items-center gap-5 sm:gap-6">
           <button
             onClick={() => setSection('foryou')}
             className={`font-mono-hud text-[11px] tracking-[0.22em] transition ${
@@ -443,6 +452,15 @@ const DiscoverView = memo(function DiscoverView({
             }`}
           >
             04 // WRAPPED
+          </button>
+
+          <button
+            onClick={() => setShowDeck(true)}
+            title="Draw a Listening Tarot Card"
+            className="font-mono-hud flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.06] px-3 py-1 text-[10px] tracking-[0.2em] text-white/90 transition hover:border-white hover:bg-white hover:text-black"
+          >
+            <Sparkles className="h-3 w-3" />
+            TAROT
           </button>
         </div>
 
@@ -841,7 +859,6 @@ const DiscoverView = memo(function DiscoverView({
                   })}
                 </div>
 
-                {/* Endless Load More Button */}
                 {gridTracks.length > 0 && (
                   <div className="mt-9 flex justify-center">
                     <button
