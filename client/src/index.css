@@ -1,0 +1,186 @@
+@import "tailwindcss";
+
+@layer base {
+  * {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  body {
+    margin: 0;
+    background: #050508;
+    color: #ffffff;
+    overflow: hidden;
+  }
+}
+
+/* Typography Families */
+.font-editorial {
+  font-family: 'Instrument Serif', 'Noto Serif Devanagari', Georgia, serif;
+}
+
+.font-display {
+  font-family: 'Syne', 'Noto Serif Devanagari', sans-serif;
+}
+
+.font-cyber {
+  font-family: 'Space Grotesk', 'Noto Serif Devanagari', sans-serif;
+}
+
+.font-mono-hud {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Persistent YouTube IFrame fills video slot seamlessly */
+#yt-player-wrapper iframe {
+  width: 100% !important;
+  height: 100% !important;
+  border: 0 !important;
+}
+
+/* Architectural Obsidian Glass Surfaces */
+.glass-panel {
+  background: linear-gradient(
+    145deg,
+    rgba(16, 16, 22, 0.78) 0%,
+    rgba(10, 10, 15, 0.58) 100%
+  );
+  backdrop-filter: blur(42px) saturate(160%);
+  -webkit-backdrop-filter: blur(42px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 28px 70px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.dynamic-island {
+  background: rgba(8, 8, 12, 0.78);
+  backdrop-filter: blur(36px) saturate(180%);
+  -webkit-backdrop-filter: blur(36px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 18px 50px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.045);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* Fine 35mm Cinema Film Grain */
+.film-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  opacity: 0.065;
+  mix-blend-mode: overlay;
+}
+
+/* Zero-Box Vertical Fade Mask */
+.lyrics-mask {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 18%,
+    black 80%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 18%,
+    black 80%,
+    transparent 100%
+  );
+}
+
+/* Word-by-word liquid sweep */
+.lyric-word {
+  display: inline-block;
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(255, 255, 255, 1) calc(var(--fill, 0%) - 5%),
+    rgba(255, 255, 255, 0.28) calc(var(--fill, 0%) + 5%),
+    rgba(255, 255, 255, 0.28) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), filter 0.22s ease;
+  will-change: background-image, transform;
+}
+
+/* Terminal Blinking Cursor */
+@keyframes terminalBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.terminal-cursor {
+  animation: terminalBlink 0.75s step-end infinite;
+}
+
+/* Kinetic Stage Line Entrance */
+@keyframes kineticEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.95);
+    filter: blur(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+.kinetic-enter {
+  animation: kineticEnter 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Giant Background Kinetic Watermark Drift */
+@keyframes watermarkDrift {
+  0% { transform: translate3d(0%, 0, 0); }
+  100% { transform: translate3d(-50%, 0, 0); }
+}
+.animate-watermark {
+  animation: watermarkDrift 48s linear infinite;
+}
+
+/* Dynamic Island Live Equalizer Bars */
+@keyframes eqBounce {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+.eq-bar {
+  transform-origin: bottom;
+  animation: eqBounce 0.9s ease-in-out infinite;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+input[type='range'].glass-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].glass-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  height: 11px;
+  width: 11px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.95);
+  transition: transform 0.15s ease;
+}
+
+input[type='range'].glass-range:hover::-webkit-slider-thumb {
+  transform: scale(1.25);
+}
