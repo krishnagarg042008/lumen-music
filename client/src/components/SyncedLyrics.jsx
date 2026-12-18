@@ -24,13 +24,18 @@ import {
 
 const LYRIC_STYLES = [
   { id: 'editorial', label: 'Editorial', desc: 'A24 serif + liquid sweep' },
+  { id: 'wave', label: 'Silk Wave', desc: 'Flowing ribbon wave lyrics' },
+  { id: 'collage', label: 'Cutout Zine', desc: 'Magazine ransom cutout pop' },
+  { id: 'constellation', label: 'Star Map', desc: 'Connected constellation sky' },
+  { id: 'kinetic', label: 'Kinetic Stage', desc: '3D hyperspace word tunnel' },
   { id: 'vapor', label: 'Vapor Reveal', desc: 'Dreamy blur-to-sharp focus' },
   { id: 'drum3d', label: '3D Drum', desc: 'Curved spatial 3D cylinder' },
   { id: 'neon', label: 'Neon Tokyo', desc: 'Chromatic RGB beat glow' },
-  { id: 'kinetic', label: 'Kinetic Stage', desc: '3D hyperspace word tunnel' },
   { id: 'ink', label: 'Ink Slash', desc: 'Manga brush-stroke highlight' },
   { id: 'terminal', label: 'Tape Terminal', desc: 'Nothing OS mono + cursor' },
 ];
+
+const STAGE_STYLE_IDS = new Set(['kinetic', 'wave', 'collage', 'constellation']);
 
 const SCRIPT_MODES = [
   { id: 'original', label: 'Original' },
@@ -66,8 +71,21 @@ function readClockTime(clockRef) {
     : c.baseTime;
 }
 
+function extractLineWords(line) {
+  if (line.words && line.words.length) return line.words;
+  const tokens = (line.text || '').split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+  const start = line.time || 0;
+  const end = Math.max(start + 1.2, line.endTime || start + 2.6);
+  const span = (end - start) / tokens.length;
+  return tokens.map((text, idx) => ({
+    text,
+    start: start + idx * span,
+    end: start + (idx + 1) * span,
+  }));
+}
+
 // ---------------- ISOLATED 60FPS ACTIVE WORD RENDERER ----------------
-// Only this single active line updates at 60fps — the other 50 lines stay completely static!
 const ActiveWordRenderer = memo(function ActiveWordRenderer({
   line,
   lyricStyle,
@@ -239,6 +257,709 @@ const ActiveWordRenderer = memo(function ActiveWordRenderer({
   return line.text;
 });
 
+// ---------------- 1. SILK WAVE RIBBON STAGE (VIDEO 1 PART 1) ----------------
+const WaveRibbonStage = memo(function WaveRibbonStage({
+  syncedLines,
+  clockRef,
+  isPlaying,
+  syncOffset,
+  onSeek,
+  cinemaMode,
+  palette,
+}) {
+  const canvasRef = useRef(null);
+  const wordNodesRef = useRef(new Map());
+
+  const allWords = useMemo(() => {
+    const list = [];
+    let cursorX = 0;
+    const charW = cinemaMode ? 18 : 14;
+    const baseGap = cinemaMode ? 52 : 40;
+
+    for (let li = 0; li < syncedLines.length; li++) {
+      const words = extractLineWords(syncedLines[li]);
+      for (let wi = 0; wi < words.length; wi++) {
+        const w = words[wi];
+        const estW = Math.max(54, w.text.length * charW + 30);
+        const xPos = cursorX + estW / 2;
+        cursorX += estW + baseGap + (wi === words.length - 1 ? 26 : 0);
+        list.push({
+          idx: list.length,
+          text: w.text,
+          start: w.start,
+          end: w.end,
+          xPos,
+        });
+      }
+    }
+    return list;
+  }, [syncedLines, cinemaMode]);
+
+  const [windowAnchor, setWindowAnchor] = useState(0);
+  const anchorStateRef = useRef(0);
+  const scrollXRef = useRef(0);
+  const lastActiveRef = useRef(-1);
+  const offsetRef = useRef(syncOffset);
+  const playingRef = useRef(isPlaying);
+  const paletteRef = useRef(palette);
+  const cinemaRef = useRef(cinemaMode);
+
+  useEffect(() => { offsetRef.current = syncOffset; }, [syncOffset]);
+  useEffect(() => { playingRef.current = isPlaying; }, [isPlaying]);
+  useEffect(() => { paletteRef.current = palette; }, [palette]);
+  useEffect(() => { cinemaRef.current = cinemaMode; }, [cinemaMode]);
+
+  useEffect(() => {
+    lastActiveRef.current = -1;
+    anchorStateRef.current = 0;
+    scrollXRef.current = allWords[0]?.xPos || 0;
+    setWindowAnchor(0);
+  }, [allWords]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas ? canvas.getContext('2d') : null;
+    let rafId;
+    let phase = 0;
+
+    function computeWaveY(px, w, h, ph) {
+      const nx = (px - w / 2) / Math.max(1, w * 0.5); // -1 .. 1
+      const baseY = h * 0.58;
+      const amp = h * 0.068;
+      const crest = -Math.exp(-(nx * nx) * 5.2) * (h * 0.055);
+      const s1 = Math.sin(nx * Math.PI * 1.35 - ph) * amp;
+      const s2 = Math.cos(nx * Math.PI * 2.15 + ph * 0.65) * (amp * 0.34);
+      const env = Math.max(0.15, 1 - Math.abs(nx) * 0.38);
+      return baseY + (s1 + s2) * env + crest;
+    }
+
+    const frame = () => {
+      rafId = requestAnimationFrame(frame);
+      if (document.hidden) return;
+
+      const effTime = readClockTime(clockRef) + offsetRef.current;
+      let targetIdx = 0;
+      if (allWords.length) {
+        let found = -1;
+        for (let i = 0; i < allWords.length; i++) {
+          if (effTime >= allWords[i].start - 0.08) found = i;
+          else break;
+        }
+        targetIdx = Math.max(0, found);
+      }
+
+      if (targetIdx !== lastActiveRef.current) {
+        const jump = Math.abs(targetIdx - lastActiveRef.current);
+        if (jump > 4 || lastActiveRef.current === -1) {
+          scrollXRef.current = allWords[targetIdx]?.xPos || 0;
+        }
+        lastActiveRef.current = targetIdx;
+        if (targetIdx !== anchorStateRef.current) {
+          anchorStateRef.current = targetIdx;
+          setWindowAnchor(targetIdx);
+        }
+      }
+
+      const targetX = allWords[targetIdx]?.xPos || 0;
+      scrollXRef.current += (targetX - scrollXRef.current) * 0.14;
+      phase += playingRef.current ? 0.022 : 0.006;
+
+      if (!canvas || !ctx) return;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (w <= 0 || h <= 0) return;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+
+      const pRgb = paletteRef.current?.primary || '255, 255, 255';
+
+      // Draw 3 flowing luminous silk strands
+      const strands = [
+        { phaseOff: 0, yOff: 0, width: 2.1, alpha: 0.92, blur: 16, color: '255, 255, 255' },
+        { phaseOff: 0.55, yOff: 4, width: 1.25, alpha: 0.34, blur: 10, color: '255, 255, 255' },
+        { phaseOff: -0.7, yOff: -3, width: 1.15, alpha: 0.3, blur: 14, color: pRgb },
+      ];
+
+      for (const st of strands) {
+        const grad = ctx.createLinearGradient(0, 0, w, 0);
+        grad.addColorStop(0, `rgba(${st.color}, 0)`);
+        grad.addColorStop(0.16, `rgba(${st.color}, ${st.alpha * 0.45})`);
+        grad.addColorStop(0.5, `rgba(${st.color}, ${st.alpha})`);
+        grad.addColorStop(0.84, `rgba(${st.color}, ${st.alpha * 0.45})`);
+        grad.addColorStop(1, `rgba(${st.color}, 0)`);
+
+        ctx.beginPath();
+        const step = 6;
+        for (let px = 0; px <= w + step; px += step) {
+          const py = computeWaveY(px, w, h, phase + st.phaseOff) + st.yOff;
+          if (px === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = st.width;
+        ctx.shadowColor = `rgba(${st.color}, 0.75)`;
+        ctx.shadowBlur = st.blur;
+        ctx.stroke();
+      }
+
+      // Glowing spark node at center crest
+      const centerY = computeWaveY(w / 2, w, h, phase);
+      const glow = ctx.createRadialGradient(w / 2, centerY, 0, w / 2, centerY, 24);
+      glow.addColorStop(0, 'rgba(255, 255, 255, 1)');
+      glow.addColorStop(0.28, 'rgba(255, 255, 255, 0.48)');
+      glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(w / 2, centerY, 24, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+
+      // Position words along the wave tangent
+      const curX = scrollXRef.current;
+      const focusSpread = cinemaRef.current ? 115 : 88;
+      const liftBase = cinemaRef.current ? 16 : 12;
+      const liftActive = cinemaRef.current ? 46 : 36;
+
+      wordNodesRef.current.forEach((el, wordIdx) => {
+        const wordObj = allWords[wordIdx];
+        if (!el || !wordObj) return;
+
+        const dx = wordObj.xPos - curX;
+        const px = w / 2 + dx;
+        if (px < -140 || px > w + 140) {
+          el.style.opacity = '0';
+          el.style.pointerEvents = 'none';
+          return;
+        }
+
+        const yMid = computeWaveY(px, w, h, phase);
+        const yBefore = computeWaveY(px - 6, w, h, phase);
+        const yAfter = computeWaveY(px + 6, w, h, phase);
+        const slopeRad = Math.atan2(yAfter - yBefore, 12);
+        const slopeDeg = (slopeRad * 180) / Math.PI;
+
+        const focus = Math.exp(-(dx * dx) / (focusSpread * focusSpread));
+        const edgeFade = Math.max(0, 1 - Math.pow(Math.abs(dx) / (w * 0.52), 1.8));
+        const angleDeg = slopeDeg * (1 - focus * 0.92);
+        const scale = 0.48 + focus * 0.56;
+        const py = yMid - liftBase - focus * liftActive;
+        const opacity = edgeFade * (0.38 + focus * 0.62);
+
+        el.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(
+          1
+        )}px, 0) translate(-50%, -50%) rotate(${angleDeg.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+        el.style.opacity = opacity.toFixed(3);
+        el.style.filter =
+          focus > 0.55
+            ? `drop-shadow(0 0 ${(focus * 22).toFixed(1)}px rgba(255,255,255,0.45))`
+            : `blur(${((1 - edgeFade) * 1.6).toFixed(1)}px)`;
+        el.style.zIndex = String(Math.round(10 + focus * 20));
+        el.style.pointerEvents = opacity > 0.15 ? 'auto' : 'none';
+      });
+    };
+
+    rafId = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(rafId);
+  }, [allWords, clockRef]);
+
+  const visibleWords = useMemo(() => {
+    const start = Math.max(0, windowAnchor - 6);
+    const end = Math.min(allWords.length, windowAnchor + 7);
+    return allWords.slice(start, end);
+  }, [allWords, windowAnchor]);
+
+  return (
+    <div className="relative flex flex-1 items-center justify-center overflow-hidden rounded-3xl select-none">
+      <canvas
+        ref={canvasRef}
+        className="pointer-events-none absolute inset-0 h-full w-full"
+      />
+
+      {visibleWords.map((w) => (
+        <button
+          key={w.idx}
+          type="button"
+          ref={(el) => {
+            if (el) wordNodesRef.current.set(w.idx, el);
+            else wordNodesRef.current.delete(w.idx);
+          }}
+          onClick={() => onSeek(Math.max(0, w.start - syncOffset))}
+          style={{ left: 0, top: 0, opacity: 0 }}
+          className={`absolute cursor-pointer whitespace-nowrap font-bold tracking-[-0.025em] text-white will-change-transform ${
+            cinemaMode ? 'text-6xl sm:text-7xl' : 'text-4xl sm:text-5xl'
+          }`}
+        >
+          {w.text}
+        </button>
+      ))}
+    </div>
+  );
+});
+
+// ---------------- 2. CUTOUT ZINE COLLAGE STAGE (VIDEO 1 PART 2) ----------------
+const CONNECTOR_WORDS = new Set([
+  'the', 'on', 'in', 'of', 'to', 'a', 'an', 'and', 'or', 'is', 'it', 'at', 'by',
+  'for', 'my', 'me', 'ya', 'ka', 'ki', 'ke', 'ko', 'se', 'ne', 'pe', 'ho', 'na',
+  'hai', 'mein', 'tu', 'te', 'da', 'di', 'de',
+]);
+
+function getCutoutVariant(wordText, wIdx, totalWords, lineIdx) {
+  const clean = (wordText || '').toLowerCase().replace(/[^a-z\u0900-\u097f\u0a00-\u0a7f]/g, '');
+  const hash = (lineIdx * 31 + wIdx * 17 + clean.length * 7) % 100;
+  const tilt = (((hash % 7) - 3) * 0.9).toFixed(1);
+
+  if (CONNECTOR_WORDS.has(clean) && totalWords > 2) {
+    return { kind: 'italic', tilt: (((hash % 5) - 2) * 1.1).toFixed(1) };
+  }
+  if (wIdx === totalWords - 1 && totalWords >= 2) {
+    return { kind: hash % 2 === 0 ? 'cream' : 'darkbox', tilt };
+  }
+  if (wIdx === 1 && totalWords >= 3) {
+    return { kind: hash % 2 === 0 ? 'silver' : 'darkbox', tilt };
+  }
+  if (clean.length >= 6 && wIdx > 0 && hash % 3 === 0) {
+    return { kind: hash % 2 === 0 ? 'darkbox' : 'cream', tilt };
+  }
+  return { kind: 'bold', tilt: (((hash % 5) - 2) * 0.6).toFixed(1) };
+}
+
+const CutoutCollageStage = memo(function CutoutCollageStage({
+  syncedLines,
+  clockRef,
+  isPlaying,
+  syncOffset,
+  onSeek,
+  cinemaMode,
+  seekTick,
+}) {
+  const [effTime, setEffTime] = useState(
+    () => readClockTime(clockRef) + syncOffset
+  );
+
+  useEffect(() => {
+    setEffTime(readClockTime(clockRef) + syncOffset);
+    if (!isPlaying) return;
+
+    let rafId;
+    const tick = () => {
+      if (!document.hidden) {
+        setEffTime(readClockTime(clockRef) + syncOffset);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [clockRef, isPlaying, syncOffset, seekTick]);
+
+  const activeLineIdx = useMemo(() => {
+    let idx = -1;
+    for (let i = 0; i < syncedLines.length; i++) {
+      if (effTime >= syncedLines[i].time - 0.1) idx = i;
+      else break;
+    }
+    return idx;
+  }, [syncedLines, effTime]);
+
+  const activeLine = activeLineIdx >= 0 ? syncedLines[activeLineIdx] : null;
+  const words = useMemo(
+    () => (activeLine ? extractLineWords(activeLine) : []),
+    [activeLine]
+  );
+  const nextLine =
+    activeLineIdx >= 0 ? syncedLines[activeLineIdx + 1] : syncedLines[0];
+
+  return (
+    <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden rounded-3xl px-4 select-none">
+      {!activeLine ? (
+        <div className="text-center opacity-50">
+          <p className="font-mono-hud text-[10px] tracking-[0.28em] text-white/70">
+            CUTOUT ZINE // STANDBY
+          </p>
+          {nextLine && (
+            <p className="font-editorial mt-3 text-2xl italic text-white/55">
+              {nextLine.text}
+            </p>
+          )}
+        </div>
+      ) : (
+        <div
+          key={`${activeLine.time}-${activeLineIdx}`}
+          className={`flex max-w-3xl flex-wrap items-center justify-center ${
+            cinemaMode ? 'gap-x-4 gap-y-4' : 'gap-x-3 gap-y-3'
+          }`}
+        >
+          {words.map((w, wIdx) => {
+            const revealed = effTime >= w.start - 0.08;
+            const isCurrent = effTime >= w.start - 0.08 && effTime <= w.end + 0.12;
+            const variant = getCutoutVariant(
+              w.text,
+              wIdx,
+              words.length,
+              activeLineIdx
+            );
+
+            let styleCls = '';
+            if (variant.kind === 'cream') {
+              styleCls = `bg-[#efece3] text-[#09090c] font-black uppercase tracking-[-0.03em] shadow-[0_14px_34px_rgba(0,0,0,0.65)] ${
+                cinemaMode
+                  ? 'px-5 py-1.5 text-5xl sm:text-6xl'
+                  : 'px-3.5 py-1 text-3xl sm:text-5xl'
+              }`;
+            } else if (variant.kind === 'darkbox') {
+              styleCls = `bg-[#23252c] text-white font-black uppercase tracking-[-0.02em] border border-white/12 shadow-[0_14px_34px_rgba(0,0,0,0.65)] ${
+                cinemaMode
+                  ? 'px-5 py-1.5 text-5xl sm:text-6xl'
+                  : 'px-3.5 py-1 text-3xl sm:text-5xl'
+              }`;
+            } else if (variant.kind === 'silver') {
+              styleCls = `bg-[#c5c7ce] text-[#09090c] font-extrabold lowercase tracking-[-0.02em] shadow-[0_14px_34px_rgba(0,0,0,0.65)] ${
+                cinemaMode
+                  ? 'px-4 py-1 text-4xl sm:text-6xl'
+                  : 'px-3 py-0.5 text-3xl sm:text-4xl'
+              }`;
+            } else if (variant.kind === 'italic') {
+              styleCls = `font-editorial italic text-white/95 self-start ${
+                cinemaMode ? 'text-4xl sm:text-5xl' : 'text-2xl sm:text-4xl'
+              }`;
+            } else {
+              styleCls = `font-black tracking-[-0.03em] text-white ${
+                wIdx === 0 ? 'uppercase' : ''
+              } ${
+                cinemaMode ? 'text-5xl sm:text-7xl' : 'text-3xl sm:text-5xl'
+              }`;
+            }
+
+            return (
+              <button
+                key={`${activeLineIdx}-${wIdx}`}
+                type="button"
+                onClick={() => onSeek(Math.max(0, w.start - syncOffset))}
+                style={{
+                  opacity: revealed ? 1 : 0,
+                  transform: revealed
+                    ? `rotate(${variant.tilt}deg) scale(${isCurrent ? 1.05 : 1})`
+                    : `rotate(${variant.tilt}deg) translateY(18px) scale(0.76)`,
+                  transition:
+                    'opacity 190ms ease-out, transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
+                className={`inline-flex cursor-pointer items-center justify-center leading-none will-change-transform ${styleCls}`}
+              >
+                {w.text}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {nextLine && activeLine && (
+        <p className="font-mono-hud pointer-events-none absolute bottom-6 max-w-md truncate text-[10px] tracking-[0.2em] text-white/30">
+          NEXT // {nextLine.text.toUpperCase()}
+        </p>
+      )}
+    </div>
+  );
+});
+
+// ---------------- 3. STAR MAP CONSTELLATION STAGE (VIDEO 2) ----------------
+function seededRandom(seed) {
+  let s = (seed * 1664525 + 1013904223) % 4294967296;
+  return () => {
+    s = (s * 1664525 + 1013904223) % 4294967296;
+    return s / 4294967296;
+  };
+}
+
+function buildConstellationLayout(words, chunkSeed) {
+  const rand = seededRandom(chunkSeed + 17);
+  const placed = [];
+
+  for (let i = 0; i < words.length; i++) {
+    let best = { nx: 0.5, ny: 0.5 };
+    let bestScore = -Infinity;
+    const prev = placed[i - 1];
+
+    for (let c = 0; c < 24; c++) {
+      const nx = 0.14 + rand() * 0.72;
+      const ny = 0.18 + rand() * 0.58;
+
+      let minDist = 1;
+      for (const p of placed) {
+        const d = Math.hypot((nx - p.nx) * 1.25, ny - p.ny);
+        if (d < minDist) minDist = d;
+      }
+
+      let score = minDist;
+      if (prev) {
+        const stepDist = Math.hypot((nx - prev.nx) * 1.25, ny - prev.ny);
+        // Prefer graceful medium constellation hops (not tiny, not extreme corner-to-corner)
+        if (stepDist >= 0.18 && stepDist <= 0.52) score += 0.12;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = { nx, ny };
+      }
+    }
+
+    placed.push({ ...words[i], ...best, localIdx: i });
+  }
+
+  return placed;
+}
+
+const ConstellationStage = memo(function ConstellationStage({
+  syncedLines,
+  clockRef,
+  isPlaying,
+  syncOffset,
+  onSeek,
+  cinemaMode,
+  seekTick,
+  palette,
+}) {
+  const containerRef = useRef(null);
+  const [box, setBox] = useState({ w: 720, h: 460 });
+  const [activeGlobalIdx, setActiveGlobalIdx] = useState(-1);
+  const activeIdxRef = useRef(-1);
+
+  // Group words into constellations of ~10-14 words (breaking cleanly at line ends)
+  const { allWords, chunks } = useMemo(() => {
+    const flat = [];
+    const groups = [];
+    let current = [];
+
+    for (let li = 0; li < syncedLines.length; li++) {
+      const words = extractLineWords(syncedLines[li]);
+      if (current.length > 0 && current.length + words.length > 13) {
+        groups.push(current);
+        current = [];
+      }
+      for (const w of words) {
+        const entry = {
+          globalIdx: flat.length,
+          chunkIdx: groups.length,
+          text: w.text,
+          start: w.start,
+          end: w.end,
+        };
+        flat.push(entry);
+        current.push(entry);
+      }
+    }
+    if (current.length) groups.push(current);
+
+    const laidOut = groups.map((g, gi) => buildConstellationLayout(g, gi * 97 + g.length));
+    return { allWords: flat, chunks: laidOut };
+  }, [syncedLines]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setBox({ w: el.clientWidth, h: el.clientHeight });
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    activeIdxRef.current = -1;
+    setActiveGlobalIdx(-1);
+  }, [allWords]);
+
+  // Only triggers React update when the active word index actually changes
+  useEffect(() => {
+    const syncWord = () => {
+      const eff = readClockTime(clockRef) + syncOffset;
+      let idx = -1;
+      for (let i = 0; i < allWords.length; i++) {
+        if (eff >= allWords[i].start - 0.08) idx = i;
+        else break;
+      }
+      if (idx !== activeIdxRef.current) {
+        activeIdxRef.current = idx;
+        setActiveGlobalIdx(idx);
+      }
+    };
+
+    syncWord();
+    if (!isPlaying) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) syncWord();
+    }, 60);
+    return () => clearInterval(timer);
+  }, [allWords, clockRef, isPlaying, syncOffset, seekTick]);
+
+  const activeWord = activeGlobalIdx >= 0 ? allWords[activeGlobalIdx] : null;
+  const activeChunk = activeWord ? chunks[activeWord.chunkIdx] || [] : [];
+  const visibleStars = activeWord
+    ? activeChunk.filter((s) => s.globalIdx <= activeWord.globalIdx)
+    : [];
+
+  // Build sequential constellation path + subtle geometric cross-chords
+  const edges = useMemo(() => {
+    const list = [];
+    for (let i = 1; i < visibleStars.length; i++) {
+      const a = visibleStars[i - 1];
+      const b = visibleStars[i];
+      list.push({
+        key: `seq-${a.globalIdx}-${b.globalIdx}`,
+        x1: a.nx * box.w,
+        y1: a.ny * box.h,
+        x2: b.nx * box.w,
+        y2: b.ny * box.h,
+        primary: true,
+        latest: i === visibleStars.length - 1,
+      });
+
+      if (i >= 3) {
+        const c = visibleStars[i - 3];
+        const dist = Math.hypot(b.nx - c.nx, b.ny - c.ny);
+        if (dist < 0.56) {
+          list.push({
+            key: `tri-${c.globalIdx}-${b.globalIdx}`,
+            x1: c.nx * box.w,
+            y1: c.ny * box.h,
+            x2: b.nx * box.w,
+            y2: b.ny * box.h,
+            primary: false,
+            latest: false,
+          });
+        }
+      }
+    }
+    return list;
+  }, [visibleStars, box]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative flex flex-1 items-center justify-center overflow-hidden rounded-3xl select-none"
+      style={{
+        background:
+          'radial-gradient(circle at 50% 50%, rgba(255,255,255,0.03) 0%, rgba(5,5,9,0.55) 75%, transparent 100%)',
+      }}
+    >
+      {visibleStars.length === 0 ? (
+        <div className="flex flex-col items-center gap-2 opacity-45">
+          <span className="text-lg text-white">✦</span>
+          <span className="font-mono-hud text-[10px] tracking-[0.26em] text-white/70">
+            CONSTELLATION // STANDBY
+          </span>
+        </div>
+      ) : (
+        <>
+          {/* Constellation Lines & Glowing Stars SVG */}
+          <svg
+            width={box.w}
+            height={box.h}
+            className="pointer-events-none absolute inset-0 h-full w-full"
+          >
+            <defs>
+              <radialGradient id="lumenStarGlow">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+                <stop offset="35%" stopColor={`rgb(${palette.primary})`} stopOpacity="0.35" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </radialGradient>
+            </defs>
+
+            {edges.map((e) => (
+              <line
+                key={e.key}
+                x1={e.x1}
+                y1={e.y1}
+                x2={e.x2}
+                y2={e.y2}
+                stroke="#ffffff"
+                strokeWidth={e.latest ? 1.4 : e.primary ? 1 : 0.75}
+                strokeOpacity={e.latest ? 0.78 : e.primary ? 0.42 : 0.18}
+              />
+            ))}
+
+            {visibleStars.map((s) => {
+              const cx = s.nx * box.w;
+              const cy = s.ny * box.h;
+              const isCurrent = s.globalIdx === activeWord.globalIdx;
+              const arm = isCurrent ? (cinemaMode ? 14 : 11) : 5;
+
+              return (
+                <g key={s.globalIdx}>
+                  {isCurrent && (
+                    <>
+                      <circle cx={cx} cy={cy} r={cinemaMode ? 36 : 28} fill="url(#lumenStarGlow)" />
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={cinemaMode ? 32 : 24}
+                        fill="none"
+                        stroke="rgba(255,255,255,0.62)"
+                        strokeWidth="1.2"
+                      />
+                    </>
+                  )}
+                  <path
+                    d={`M ${cx} ${cy - arm} L ${cx + arm * 0.24} ${cy - arm * 0.24} L ${cx + arm} ${cy} L ${cx + arm * 0.24} ${cy + arm * 0.24} L ${cx} ${cy + arm} L ${cx - arm * 0.24} ${cy + arm * 0.24} L ${cx - arm} ${cy} L ${cx - arm * 0.24} ${cy - arm * 0.24} Z`}
+                    fill="#ffffff"
+                    fillOpacity={isCurrent ? 1 : 0.78}
+                  />
+                </g>
+              );
+            })}
+          </svg>
+
+          {/* Clickable Word Labels below each Star */}
+          {visibleStars.map((s) => {
+            const cx = s.nx * box.w;
+            const cy = s.ny * box.h;
+            const isCurrent = s.globalIdx === activeWord.globalIdx;
+
+            return (
+              <button
+                key={s.globalIdx}
+                type="button"
+                onClick={() => onSeek(Math.max(0, s.start - syncOffset))}
+                style={{
+                  left: `${cx}px`,
+                  top: `${cy + (isCurrent ? (cinemaMode ? 44 : 34) : 14)}px`,
+                  transform: 'translate(-50%, 0)',
+                  zIndex: isCurrent ? 30 : 10,
+                  textShadow: isCurrent
+                    ? '0 0 28px rgba(255,255,255,0.5)'
+                    : 'none',
+                }}
+                className={`absolute cursor-pointer whitespace-nowrap transition-all duration-300 ${
+                  isCurrent
+                    ? `font-bold tracking-tight text-white ${
+                        cinemaMode ? 'text-5xl sm:text-6xl' : 'text-3xl sm:text-5xl'
+                      }`
+                    : 'text-xs font-medium text-white/60 hover:text-white'
+                }`}
+              >
+                {s.text}
+              </button>
+            );
+          })}
+        </>
+      )}
+    </div>
+  );
+});
+
+// ---------------- KINETIC HYPERSPACE STAGE (EXISTING) ----------------
 function getMicroGlyph(rawWord) {
   const w = (rawWord || '').toLowerCase().replace(/[^a-z\u0900-\u097f]/g, '');
   if (!w) return null;
@@ -293,7 +1014,6 @@ function MicroGlyphIcon({ type }) {
   );
 }
 
-// ---------------- 3D HYPERSPACE WORD TUNNEL (KINETIC STAGE) ----------------
 const STAGGER_PATTERN = [-44, 42, -26, 48, -34, 24, -48, 34];
 
 const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
@@ -310,15 +1030,7 @@ const KineticHyperspaceStage = memo(function KineticHyperspaceStage({
   const allWords = useMemo(() => {
     const list = [];
     for (let li = 0; li < syncedLines.length; li++) {
-      const line = syncedLines[li];
-      const words =
-        line.words && line.words.length
-          ? line.words
-          : line.text
-              .split(/\s+/)
-              .filter(Boolean)
-              .map((t) => ({ text: t, start: line.time, end: line.endTime || line.time + 2 }));
-
+      const words = extractLineWords(syncedLines[li]);
       for (let wi = 0; wi < words.length; wi++) {
         const w = words[wi];
         const idx = list.length;
@@ -709,10 +1421,11 @@ const SyncedLyrics = memo(function SyncedLyrics({
   }, []);
 
   const showLyricsPane = cinemaMode || tab === 'lyrics';
+  const isStageMode = STAGE_STYLE_IDS.has(lyricStyle);
 
-  // Only trigger a React state update when activeIndex ACTUALLY changes (once every ~3-5s!)
+  // Active-line tracking for scrollable lyric modes
   useEffect(() => {
-    if (!showLyricsPane || lyricStyle === 'kinetic' || displayLyrics.status !== 'synced') {
+    if (!showLyricsPane || isStageMode || displayLyrics.status !== 'synced') {
       return;
     }
 
@@ -738,11 +1451,11 @@ const SyncedLyrics = memo(function SyncedLyrics({
     }, 100);
 
     return () => clearInterval(timer);
-  }, [showLyricsPane, lyricStyle, displayLyrics, clockRef, syncOffset, isPlaying, seekTick]);
+  }, [showLyricsPane, isStageMode, displayLyrics, clockRef, syncOffset, isPlaying, seekTick]);
 
-  // Subtle 3D Spatial Mouse Parallax (pauses when tab hidden or on Queue/Kinetic)
+  // Subtle 3D Spatial Mouse Parallax for scrollable modes
   useEffect(() => {
-    if (!showLyricsPane || lyricStyle === 'kinetic') return;
+    if (!showLyricsPane || isStageMode) return;
     const state = { x: 0, y: 0, tx: 0, ty: 0 };
     const onMove = (e) => {
       state.tx = (e.clientX / window.innerWidth - 0.5) * -10;
@@ -771,10 +1484,10 @@ const SyncedLyrics = memo(function SyncedLyrics({
       cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', onMove);
     };
-  }, [showLyricsPane, lyricStyle]);
+  }, [showLyricsPane, isStageMode]);
 
   useEffect(() => {
-    if (!showLyricsPane || activeIndex < 0 || lyricStyle === 'kinetic') return;
+    if (!showLyricsPane || activeIndex < 0 || isStageMode) return;
     const container = scrollContainerRef.current;
     const activeEl = lineRefs.current[activeIndex];
     if (!container || !activeEl) return;
@@ -788,7 +1501,7 @@ const SyncedLyrics = memo(function SyncedLyrics({
       top: Math.max(0, targetScroll),
       behavior: 'smooth',
     });
-  }, [activeIndex, showLyricsPane, lyricStyle]);
+  }, [activeIndex, showLyricsPane, isStageMode]);
 
   const filteredQueue = useMemo(() => {
     const q = queueSearch.trim().toLowerCase();
@@ -933,14 +1646,14 @@ const SyncedLyrics = memo(function SyncedLyrics({
 
                   <div className="mb-1 flex items-center justify-between px-2 py-0.5">
                     <span className="font-mono-hud text-[9px] tracking-[0.22em] text-white/45">
-                      LYRICS STYLE
+                      LYRICS STYLE ({LYRIC_STYLES.length})
                     </span>
                     <span className="font-mono-hud text-[9px] text-white/35">
                       KEY: S
                     </span>
                   </div>
 
-                  <div className="space-y-0.5">
+                  <div className="no-scrollbar max-h-64 space-y-0.5 overflow-y-auto pr-0.5">
                     {LYRIC_STYLES.map((st) => {
                       const active = st.id === lyricStyle;
                       return (
@@ -1035,7 +1748,38 @@ const SyncedLyrics = memo(function SyncedLyrics({
             </p>
           </div>
         ) : displayLyrics.status === 'synced' ? (
-          lyricStyle === 'kinetic' ? (
+          lyricStyle === 'wave' ? (
+            <WaveRibbonStage
+              syncedLines={displayLyrics.synced}
+              clockRef={clockRef}
+              isPlaying={isPlaying}
+              syncOffset={syncOffset}
+              onSeek={onSeek}
+              cinemaMode={cinemaMode}
+              palette={palette}
+            />
+          ) : lyricStyle === 'collage' ? (
+            <CutoutCollageStage
+              syncedLines={displayLyrics.synced}
+              clockRef={clockRef}
+              isPlaying={isPlaying}
+              syncOffset={syncOffset}
+              onSeek={onSeek}
+              cinemaMode={cinemaMode}
+              seekTick={seekTick}
+            />
+          ) : lyricStyle === 'constellation' ? (
+            <ConstellationStage
+              syncedLines={displayLyrics.synced}
+              clockRef={clockRef}
+              isPlaying={isPlaying}
+              syncOffset={syncOffset}
+              onSeek={onSeek}
+              cinemaMode={cinemaMode}
+              seekTick={seekTick}
+              palette={palette}
+            />
+          ) : lyricStyle === 'kinetic' ? (
             <KineticHyperspaceStage
               syncedLines={displayLyrics.synced}
               clockRef={clockRef}
