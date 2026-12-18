@@ -1543,6 +1543,10 @@ app.get('/api/thumbnail', async (req, res) => {
 
 app.get('/', (req, res) => res.json({ status: 'ok', app: 'Lumen API' }));
 
-app.listen(PORT, () => {
-  console.log(`Lumen Endless Engine running at http://localhost:${PORT}`);
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Lumen Endless Engine running at http://localhost:${PORT}`);
+  });
+}
+
+module.exports = app;
