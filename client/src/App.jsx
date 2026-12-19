@@ -10,6 +10,7 @@ import MiniPlayerPiP from './components/MiniPlayerPiP';
 import { extractPalette, DEFAULT_PALETTE } from './utils/colorExtractor';
 import { fetchSyncedLyrics } from './utils/lyrics';
 import { ambienceEngine } from './utils/ambience';
+import { normalizeTrack } from './utils/thumb';
 import {
   DEFAULT_WRAPPED_STATS,
   loadWrappedStats,
@@ -20,6 +21,13 @@ const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
 const SILENT_AUDIO_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+const EMPTY_LYRICS = {
+  synced: [],
+  plain: [],
+  status: 'empty',
+  source: 'None',
+};
 
 const PIP_STYLES = `
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
@@ -51,35 +59,83 @@ function readStorage(key, fallback) {
   }
 }
 
+function readStringStorage(key, fallback) {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function sanitizeTrackList(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((t) => t && typeof t.id === 'string' && typeof t.title === 'string')
+    .map(normalizeTrack);
+}
+
+function sanitizePlaylists(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string')
+    .map((p) => ({ ...p, tracks: sanitizeTrackList(p.tracks) }));
+}
+
+function loadNormalizedWrappedStats() {
+  const stats = loadWrappedStats();
+  const nextTracks = {};
+  for (const [id, tr] of Object.entries(stats.tracks || {})) {
+    if (tr && typeof tr === 'object') nextTracks[id] = normalizeTrack(tr);
+  }
+  return { ...stats, tracks: nextTracks };
+}
+
 export default function App() {
   const [activeView, setActiveView] = useState('discover');
   const [cinemaMode, setCinemaMode] = useState(false);
   const [videoMode, setVideoMode] = useState(false);
 
-  const [queue, setQueue] = useState([]);
+  const [queue, setQueue] = useState(() => sanitizeTrackList(readStorage('lumen_queue', [])));
   const [isShuffle, setIsShuffle] = useState(false);
   const unshuffledQueueRef = useRef([]);
 
-  const [currentTrack, setCurrentTrack] = useState(null);
+  const [currentTrack, setCurrentTrack] = useState(() => {
+    const saved = readStorage('lumen_current_track', null);
+    return saved && typeof saved.id === 'string' ? normalizeTrack(saved) : null;
+  });
   const [featuredPreview, setFeaturedPreview] = useState(null);
   const [palette, setPalette] = useState(DEFAULT_PALETTE);
-  const [mood, setMood] = useState('auto');
+  const [mood, setMood] = useState(() => readStringStorage('lumen_mood', 'auto'));
+  const [lyricStyle, setLyricStyle] = useState(() =>
+    readStringStorage('lumen_lyric_style', 'editorial')
+  );
 
-  const [likedSongs, setLikedSongs] = useState(() => readStorage('lumen_liked', []));
-  const [recentSongs, setRecentSongs] = useState(() => readStorage('lumen_recent', []));
-  const [playlists, setPlaylists] = useState(() => readStorage('lumen_playlists', []));
+  const [likedSongs, setLikedSongs] = useState(() => sanitizeTrackList(readStorage('lumen_liked', [])));
+  const [recentSongs, setRecentSongs] = useState(() => sanitizeTrackList(readStorage('lumen_recent', [])));
+  const [playlists, setPlaylists] = useState(() => sanitizePlaylists(readStorage('lumen_playlists', [])));
   const [offsetsMap, setOffsetsMap] = useState(() => readStorage('lumen_offsets', {}));
-  const [wrappedStats, setWrappedStats] = useState(loadWrappedStats);
+  const [wrappedStats, setWrappedStats] = useState(loadNormalizedWrappedStats);
 
-  const [ytApiReady, setYtApiReady] = useState(false);
+  const [ytApiReady, setYtApiReady] = useState(() =>
+    typeof window !== 'undefined' && Boolean(window.YT && window.YT.Player)
+  );
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [currentTime, setCurrentTime] = useState(() => {
+    const t = Number(readStorage('lumen_last_time', 0));
+    return Number.isFinite(t) && t > 0 ? t : 0;
+  });
   const [seekTick, setSeekTick] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(85);
-  const [isMuted, setIsMuted] = useState(false);
-  const [isLoop, setIsLoop] = useState(false);
-  const [autoplayRadio, setAutoplayRadio] = useState(true);
+  const [volume, setVolume] = useState(() => {
+    const v = Number(readStorage('lumen_volume', 85));
+    return Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 85;
+  });
+  const [isMuted, setIsMuted] = useState(() => Boolean(readStorage('lumen_muted', false)));
+  const [isLoop, setIsLoop] = useState(() => Boolean(readStorage('lumen_loop', false)));
+  const [autoplayRadio, setAutoplayRadio] = useState(() =>
+    Boolean(readStorage('lumen_autoplay_radio', true))
+  );
   const [radioLoading, setRadioLoading] = useState(false);
 
   const [rainLevel, setRainLevel] = useState(0);
@@ -90,132 +146,212 @@ export default function App() {
   const pipSupported =
     typeof window !== 'undefined' && 'documentPictureInPicture' in window;
 
-  const [lyricsData, setLyricsData] = useState({
-    synced: [],
-    plain: [],
-    status: 'empty',
-    source: 'None',
+  const [lyricsState, setLyricsState] = useState({ trackId: null, data: EMPTY_LYRICS });
+  const [pipLyricsData, setPipLyricsData] = useState(EMPTY_LYRICS);
+  const [embedErrorState, setEmbedErrorState] = useState({
+    trackId: null,
+    msg: null,
+    autoSkipIn: 0,
   });
-  const [pipLyricsData, setPipLyricsData] = useState(lyricsData);
-  const [lyricsLoading, setLyricsLoading] = useState(false);
-  const [embedError, setEmbedError] = useState(null);
   const [externalSearch, setExternalSearch] = useState('');
 
   const playerRef = useRef(null);
   const playerReadyRef = useRef(false);
   const silentAudioRef = useRef(null);
+  const radioAbortRef = useRef(null);
+  const autoSkipTimerRef = useRef(null);
+  const hasUserInteractedRef = useRef(false);
+  const restoredStartTimeRef = useRef(
+    Number(readStorage('lumen_last_time', 0)) || 0
+  );
+
+  // Accurate listening session accumulator (flushes on pause/end/switch/unload)
   const countedSessionTrackRef = useRef(null);
-  const clockRef = useRef({ baseTime: 0, capturedAt: performance.now(), playing: false });
+  const playSegmentStartRef = useRef(null);
+  const activeTimeRef = useRef(0);
+
+  const clockRef = useRef({ baseTime: 0, capturedAt: 0, playing: false });
   const videoSlotRef = useRef(null);
   const [videoBox, setVideoBox] = useState(null);
 
   const isLoopRef = useRef(isLoop);
+  const isShuffleRef = useRef(isShuffle);
   const queueRef = useRef(queue);
   const currentTrackRef = useRef(currentTrack);
   const autoplayRef = useRef(autoplayRadio);
+  const volumeRef = useRef(volume);
+  const isMutedRef = useRef(isMuted);
 
   useEffect(() => { isLoopRef.current = isLoop; }, [isLoop]);
+  useEffect(() => { isShuffleRef.current = isShuffle; }, [isShuffle]);
   useEffect(() => { queueRef.current = queue; }, [queue]);
   useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
   useEffect(() => { autoplayRef.current = autoplayRadio; }, [autoplayRadio]);
+  useEffect(() => { volumeRef.current = volume; }, [volume]);
+  useEffect(() => { isMutedRef.current = isMuted; }, [isMuted]);
+  useEffect(() => { activeTimeRef.current = currentTime; }, [currentTime]);
 
-  useEffect(() => { localStorage.setItem('lumen_liked', JSON.stringify(likedSongs)); }, [likedSongs]);
-  useEffect(() => { localStorage.setItem('lumen_recent', JSON.stringify(recentSongs)); }, [recentSongs]);
-  useEffect(() => { localStorage.setItem('lumen_playlists', JSON.stringify(playlists)); }, [playlists]);
-  useEffect(() => { localStorage.setItem('lumen_offsets', JSON.stringify(offsetsMap)); }, [offsetsMap]);
-  useEffect(() => { localStorage.setItem('lumen_wrapped_stats', JSON.stringify(wrappedStats)); }, [wrappedStats]);
+  useEffect(() => { try { localStorage.setItem('lumen_liked', JSON.stringify(likedSongs)); } catch {} }, [likedSongs]);
+  useEffect(() => { try { localStorage.setItem('lumen_recent', JSON.stringify(recentSongs)); } catch {} }, [recentSongs]);
+  useEffect(() => { try { localStorage.setItem('lumen_playlists', JSON.stringify(playlists)); } catch {} }, [playlists]);
+  useEffect(() => { try { localStorage.setItem('lumen_offsets', JSON.stringify(offsetsMap)); } catch {} }, [offsetsMap]);
+  useEffect(() => { try { localStorage.setItem('lumen_wrapped_stats', JSON.stringify(wrappedStats)); } catch {} }, [wrappedStats]);
+  useEffect(() => { try { localStorage.setItem('lumen_queue', JSON.stringify(queue.slice(0, 100))); } catch {} }, [queue]);
+  useEffect(() => {
+    try {
+      if (currentTrack) localStorage.setItem('lumen_current_track', JSON.stringify(currentTrack));
+      else localStorage.removeItem('lumen_current_track');
+    } catch {}
+  }, [currentTrack]);
+  useEffect(() => { try { localStorage.setItem('lumen_volume', JSON.stringify(volume)); } catch {} }, [volume]);
+  useEffect(() => { try { localStorage.setItem('lumen_muted', JSON.stringify(isMuted)); } catch {} }, [isMuted]);
+  useEffect(() => { try { localStorage.setItem('lumen_loop', JSON.stringify(isLoop)); } catch {} }, [isLoop]);
+  useEffect(() => { try { localStorage.setItem('lumen_autoplay_radio', JSON.stringify(autoplayRadio)); } catch {} }, [autoplayRadio]);
+  useEffect(() => { try { localStorage.setItem('lumen_mood', mood); } catch {} }, [mood]);
+  useEffect(() => { try { localStorage.setItem('lumen_lyric_style', lyricStyle); } catch {} }, [lyricStyle]);
 
-  // Batched 15s listening tracker
+  const lyricsData =
+    currentTrack && lyricsState.trackId === currentTrack.id
+      ? lyricsState.data
+      : EMPTY_LYRICS;
+  const lyricsLoading = Boolean(currentTrack && lyricsState.trackId !== currentTrack.id);
+  const embedError =
+    currentTrack && embedErrorState.trackId === currentTrack.id
+      ? embedErrorState.msg
+      : null;
+  const autoSkipIn =
+    currentTrack && embedErrorState.trackId === currentTrack.id
+      ? embedErrorState.autoSkipIn
+      : 0;
+
+  const flushListeningSegment = useCallback(() => {
+    const startMs = playSegmentStartRef.current;
+    const tr = currentTrackRef.current;
+    if (!startMs || !tr?.id) return;
+
+    const elapsedSec = Math.min(60, Math.round((performance.now() - startMs) / 1000));
+    playSegmentStartRef.current = performance.now();
+    if (elapsedSec < 1) return;
+
+    const hr = new Date().getHours();
+    const primaryArtist = cleanPrimaryArtist(tr.artist);
+    const isNewPlay = countedSessionTrackRef.current !== tr.id;
+    if (isNewPlay) countedSessionTrackRef.current = tr.id;
+
+    setWrappedStats((prev) => {
+      const nextHours = [...prev.hours];
+      nextHours[hr] = (nextHours[hr] || 0) + elapsedSec;
+
+      const existingTrack = prev.tracks[tr.id] || {
+        id: tr.id,
+        title: tr.title,
+        artist: tr.artist,
+        thumbnail: tr.thumbnail,
+        plays: 0,
+        seconds: 0,
+      };
+
+      const nextTracks = {
+        ...prev.tracks,
+        [tr.id]: {
+          ...existingTrack,
+          title: tr.title,
+          artist: tr.artist,
+          thumbnail: tr.thumbnail,
+          plays: existingTrack.plays + (isNewPlay ? 1 : 0),
+          seconds: existingTrack.seconds + elapsedSec,
+        },
+      };
+
+      const nextArtists = { ...prev.artists };
+      if (primaryArtist && primaryArtist !== 'Unknown Artist') {
+        const exArt = nextArtists[primaryArtist] || {
+          name: primaryArtist,
+          plays: 0,
+          seconds: 0,
+        };
+        nextArtists[primaryArtist] = {
+          ...exArt,
+          plays: exArt.plays + (isNewPlay ? 1 : 0),
+          seconds: exArt.seconds + elapsedSec,
+        };
+      }
+
+      return {
+        ...prev,
+        totalSeconds: prev.totalSeconds + elapsedSec,
+        totalPlays: prev.totalPlays + (isNewPlay ? 1 : 0),
+        tracks: nextTracks,
+        artists: nextArtists,
+        hours: nextHours,
+      };
+    });
+  }, []);
+
+  // Track-accurate listening telemetry: checkpoint every 15s + flush on pause/switch/unload
+  useEffect(() => {
+    if (!isPlaying || !currentTrack) {
+      flushListeningSegment();
+      playSegmentStartRef.current = null;
+      return;
+    }
+
+    playSegmentStartRef.current = performance.now();
+    const timer = setInterval(() => {
+      flushListeningSegment();
+    }, 15000);
+
+    const onVisibilityOrUnload = () => {
+      flushListeningSegment();
+      try {
+        localStorage.setItem('lumen_last_time', JSON.stringify(activeTimeRef.current));
+      } catch {}
+    };
+    window.addEventListener('beforeunload', onVisibilityOrUnload);
+    document.addEventListener('visibilitychange', onVisibilityOrUnload);
+
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('beforeunload', onVisibilityOrUnload);
+      document.removeEventListener('visibilitychange', onVisibilityOrUnload);
+      flushListeningSegment();
+      playSegmentStartRef.current = null;
+    };
+  }, [isPlaying, currentTrack, flushListeningSegment]);
+
   useEffect(() => {
     countedSessionTrackRef.current = null;
   }, [currentTrack?.id]);
 
-  useEffect(() => {
-    if (!isPlaying || !currentTrack) return;
-
-    const timer = setInterval(() => {
-      const tr = currentTrackRef.current;
-      if (!tr?.id) return;
-
-      const hr = new Date().getHours();
-      const primaryArtist = cleanPrimaryArtist(tr.artist);
-      const isNewPlay = countedSessionTrackRef.current !== tr.id;
-      if (isNewPlay) countedSessionTrackRef.current = tr.id;
-
-      setWrappedStats((prev) => {
-        const nextHours = [...prev.hours];
-        nextHours[hr] = (nextHours[hr] || 0) + 15;
-
-        const existingTrack = prev.tracks[tr.id] || {
-          id: tr.id,
-          title: tr.title,
-          artist: tr.artist,
-          thumbnail: tr.thumbnail,
-          plays: 0,
-          seconds: 0,
-        };
-
-        const nextTracks = {
-          ...prev.tracks,
-          [tr.id]: {
-            ...existingTrack,
-            title: tr.title,
-            artist: tr.artist,
-            thumbnail: tr.thumbnail,
-            plays: existingTrack.plays + (isNewPlay ? 1 : 0),
-            seconds: existingTrack.seconds + 15,
-          },
-        };
-
-        const nextArtists = { ...prev.artists };
-        if (primaryArtist && primaryArtist !== 'Unknown Artist') {
-          const exArt = nextArtists[primaryArtist] || {
-            name: primaryArtist,
-            plays: 0,
-            seconds: 0,
-          };
-          nextArtists[primaryArtist] = {
-            ...exArt,
-            plays: exArt.plays + (isNewPlay ? 1 : 0),
-            seconds: exArt.seconds + 15,
-          };
-        }
-
-        return {
-          ...prev,
-          totalSeconds: prev.totalSeconds + 15,
-          totalPlays: prev.totalPlays + (isNewPlay ? 1 : 0),
-          tracks: nextTracks,
-          artists: nextArtists,
-          hours: nextHours,
-        };
-      });
-    }, 15000);
-
-    return () => clearInterval(timer);
-  }, [isPlaying, currentTrack]);
-
   const handleRestoreBackup = useCallback((data) => {
     if (!data || typeof data !== 'object') return;
-    if (Array.isArray(data.lumen_liked)) setLikedSongs(data.lumen_liked);
-    if (Array.isArray(data.lumen_recent)) setRecentSongs(data.lumen_recent);
-    if (Array.isArray(data.lumen_playlists)) setPlaylists(data.lumen_playlists);
-    if (data.lumen_offsets && typeof data.lumen_offsets === 'object') {
+    if (Array.isArray(data.lumen_liked)) setLikedSongs(sanitizeTrackList(data.lumen_liked));
+    if (Array.isArray(data.lumen_recent)) setRecentSongs(sanitizeTrackList(data.lumen_recent));
+    if (Array.isArray(data.lumen_playlists)) setPlaylists(sanitizePlaylists(data.lumen_playlists));
+    if (data.lumen_offsets && typeof data.lumen_offsets === 'object' && !Array.isArray(data.lumen_offsets)) {
       setOffsetsMap(data.lumen_offsets);
     }
-    if (data.lumen_wrapped_stats) {
+    if (data.lumen_wrapped_stats && typeof data.lumen_wrapped_stats === 'object') {
+      const ws = data.lumen_wrapped_stats;
+      const nextTracks = {};
+      if (ws.tracks && typeof ws.tracks === 'object') {
+        for (const [id, tr] of Object.entries(ws.tracks)) {
+          if (tr && typeof tr === 'object') nextTracks[id] = normalizeTrack(tr);
+        }
+      }
       setWrappedStats({
         ...DEFAULT_WRAPPED_STATS,
-        ...data.lumen_wrapped_stats,
+        ...ws,
+        tracks: nextTracks,
+        artists: ws.artists && typeof ws.artists === 'object' ? ws.artists : {},
         hours:
-          Array.isArray(data.lumen_wrapped_stats.hours) &&
-          data.lumen_wrapped_stats.hours.length === 24
-            ? data.lumen_wrapped_stats.hours
+          Array.isArray(ws.hours) && ws.hours.length === 24
+            ? ws.hours
             : Array(24).fill(0),
       });
     }
-    if (data.lumen_lyric_style) {
-      localStorage.setItem('lumen_lyric_style', data.lumen_lyric_style);
+    if (typeof data.lumen_lyric_style === 'string' && data.lumen_lyric_style) {
+      setLyricStyle(data.lumen_lyric_style);
     }
   }, []);
 
@@ -292,10 +428,7 @@ export default function App() {
   }, [visualTrack?.thumbnail]);
 
   useEffect(() => {
-    if (window.YT && window.YT.Player) {
-      setYtApiReady(true);
-      return;
-    }
+    if (window.YT && window.YT.Player) return;
     const existing = document.getElementById('yt-iframe-api');
     if (!existing) {
       const tag = document.createElement('script');
@@ -306,12 +439,10 @@ export default function App() {
     window.onYouTubeIframeAPIReady = () => setYtApiReady(true);
   }, []);
 
+  const showVideoSlot = Boolean(videoMode && activeView === 'player' && !cinemaMode && currentTrack);
+
   useEffect(() => {
-    const showVideo = videoMode && activeView === 'player' && !cinemaMode && currentTrack;
-    if (!showVideo) {
-      setVideoBox(null);
-      return;
-    }
+    if (!showVideoSlot) return;
 
     const measure = () => {
       const el = videoSlotRef.current;
@@ -331,10 +462,25 @@ export default function App() {
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
     };
-  }, [videoMode, activeView, cinemaMode, currentTrack]);
+  }, [showVideoSlot]);
+
+  const activeVideoBox = showVideoSlot ? videoBox : null;
+
+  const cancelAutoSkip = useCallback(() => {
+    if (autoSkipTimerRef.current) {
+      clearInterval(autoSkipTimerRef.current);
+      autoSkipTimerRef.current = null;
+    }
+    setEmbedErrorState((prev) =>
+      prev.autoSkipIn > 0 ? { ...prev, autoSkipIn: 0 } : prev
+    );
+  }, []);
 
   const loadRadioTracks = useCallback(async (seedTrack) => {
     if (!seedTrack?.id) return;
+    radioAbortRef.current?.abort();
+    const controller = new AbortController();
+    radioAbortRef.current = controller;
     setRadioLoading(true);
     try {
       const params = new URLSearchParams({
@@ -342,30 +488,52 @@ export default function App() {
         title: seedTrack.title || '',
         artist: seedTrack.artist || '',
       });
-      const res = await fetch(`${API_BASE}/api/radio?${params.toString()}`);
+      const res = await fetch(`${API_BASE}/api/radio?${params.toString()}`, {
+        signal: controller.signal,
+      });
       const data = await res.json();
+      if (controller.signal.aborted) return;
       if (data.tracks?.length) {
+        const freshList = data.tracks.map(normalizeTrack);
         setQueue((prev) => {
           const existing = new Set(prev.map((t) => t.id));
-          const fresh = data.tracks.filter((t) => !existing.has(t.id));
+          const fresh = freshList.filter((t) => !existing.has(t.id));
           return [...prev, ...fresh.slice(0, 10)];
         });
       }
     } catch {}
     finally {
-      setRadioLoading(false);
+      if (radioAbortRef.current === controller) {
+        setRadioLoading(false);
+      }
     }
   }, []);
 
+  useEffect(() => {
+    return () => {
+      radioAbortRef.current?.abort();
+      if (autoSkipTimerRef.current) clearInterval(autoSkipTimerRef.current);
+      if (playerRef.current?.destroy) {
+        try { playerRef.current.destroy(); } catch {}
+        playerRef.current = null;
+        playerReadyRef.current = false;
+      }
+    };
+  }, []);
+
   const handleNext = useCallback(() => {
+    cancelAutoSkip();
+    hasUserInteractedRef.current = true;
     const q = queueRef.current;
     if (!q.length || !currentTrackRef.current) return;
     const idx = q.findIndex((t) => t.id === currentTrackRef.current.id);
     if (idx + 1 < q.length) setCurrentTrack(q[idx + 1]);
     else setCurrentTrack(q[0]);
-  }, []);
+  }, [cancelAutoSkip]);
 
   const handlePrev = useCallback(() => {
+    cancelAutoSkip();
+    hasUserInteractedRef.current = true;
     if (!currentTrackRef.current) return;
     if (playerRef.current && playerRef.current.getCurrentTime?.() > 4) {
       playerRef.current.seekTo(0, true);
@@ -375,16 +543,19 @@ export default function App() {
       return;
     }
     const q = queueRef.current;
+    if (!q.length) return;
     const idx = q.findIndex((t) => t.id === currentTrackRef.current.id);
     const prevTrack = q[(idx - 1 + q.length) % q.length];
     if (prevTrack) setCurrentTrack(prevTrack);
-  }, [isPlaying]);
+  }, [isPlaying, cancelAutoSkip]);
 
   const togglePlay = useCallback(() => {
+    cancelAutoSkip();
+    hasUserInteractedRef.current = true;
     if (!playerReadyRef.current || !playerRef.current) return;
     if (isPlaying) playerRef.current.pauseVideo();
     else playerRef.current.playVideo();
-  }, [isPlaying]);
+  }, [isPlaying, cancelAutoSkip]);
 
   const handleSeek = useCallback(
     (seconds) => {
@@ -398,6 +569,7 @@ export default function App() {
       };
       setCurrentTime(clamped);
       setSeekTick((n) => n + 1);
+      try { localStorage.setItem('lumen_last_time', JSON.stringify(clamped)); } catch {}
     },
     [isPlaying]
   );
@@ -454,33 +626,61 @@ export default function App() {
     } catch {}
   }, [currentTime, duration]);
 
-  // YouTube Player Lifecycle
+  // YouTube Player Lifecycle + Lyrics fetch
   useEffect(() => {
     if (!currentTrack || !ytApiReady) return;
 
     let cancelled = false;
-    setEmbedError(null);
-    clockRef.current = { baseTime: 0, capturedAt: performance.now(), playing: false };
-    setCurrentTime(0);
-    setSeekTick((n) => n + 1);
+    const controller = new AbortController();
+    const shouldAutoPlay = hasUserInteractedRef.current;
+    const startAt = shouldAutoPlay ? 0 : Math.max(0, restoredStartTimeRef.current || 0);
+    restoredStartTimeRef.current = 0;
 
-    setLyricsLoading(true);
+    clockRef.current = { baseTime: startAt, capturedAt: performance.now(), playing: false };
+    if (autoSkipTimerRef.current) {
+      clearInterval(autoSkipTimerRef.current);
+      autoSkipTimerRef.current = null;
+    }
+
     fetchSyncedLyrics({
       title: currentTrack.title,
       artist: currentTrack.artist,
       duration: currentTrack.durationSeconds || 0,
       videoId: currentTrack.id,
+      signal: controller.signal,
     }).then((data) => {
       if (!cancelled) {
-        setLyricsData(data);
+        setLyricsState({ trackId: currentTrack.id, data });
         setPipLyricsData(data);
-        setLyricsLoading(false);
       }
     });
 
-    setRecentSongs((prev) =>
-      [currentTrack, ...prev.filter((t) => t.id !== currentTrack.id)].slice(0, 20)
-    );
+    if (shouldAutoPlay) {
+      setRecentSongs((prev) =>
+        [currentTrack, ...prev.filter((t) => t.id !== currentTrack.id)].slice(0, 20)
+      );
+    }
+
+    const startAutoSkipCountdown = (msg) => {
+      const canSkip = hasUserInteractedRef.current && queueRef.current.length > 1;
+      if (!canSkip) {
+        setEmbedErrorState({ trackId: currentTrack.id, msg, autoSkipIn: 0 });
+        return;
+      }
+      let remaining = 3;
+      setEmbedErrorState({ trackId: currentTrack.id, msg, autoSkipIn: remaining });
+      if (autoSkipTimerRef.current) clearInterval(autoSkipTimerRef.current);
+      autoSkipTimerRef.current = setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          clearInterval(autoSkipTimerRef.current);
+          autoSkipTimerRef.current = null;
+          handleNext();
+        } else {
+          setEmbedErrorState({ trackId: currentTrack.id, msg, autoSkipIn: remaining });
+        }
+      }, 1000);
+    };
 
     if (!playerRef.current) {
       playerRef.current = new window.YT.Player('yt-hidden-player', {
@@ -488,7 +688,8 @@ export default function App() {
         width: '100%',
         videoId: currentTrack.id,
         playerVars: {
-          autoplay: 1,
+          autoplay: shouldAutoPlay ? 1 : 0,
+          start: Math.floor(startAt),
           controls: 0,
           modestbranding: 1,
           rel: 0,
@@ -498,21 +699,31 @@ export default function App() {
         events: {
           onReady: (e) => {
             playerReadyRef.current = true;
-            e.target.setVolume(volume);
-            e.target.playVideo();
+            e.target.setVolume(volumeRef.current);
+            if (isMutedRef.current) e.target.mute();
+            else e.target.unMute();
+            setDuration(e.target.getDuration?.() || currentTrack.durationSeconds || 0);
+            if (shouldAutoPlay) e.target.playVideo();
           },
           onStateChange: (e) => {
             const YTState = window.YT.PlayerState;
             const nowTime = e.target.getCurrentTime?.() || 0;
-            if (e.data === YTState.PLAYING) {
+            if (e.data === YTState.BUFFERING) {
+              setIsBuffering(true);
+            } else if (e.data === YTState.PLAYING) {
+              cancelAutoSkip();
+              setIsBuffering(false);
               setIsPlaying(true);
-              setEmbedError(null);
+              setEmbedErrorState({ trackId: null, msg: null, autoSkipIn: 0 });
               setDuration(e.target.getDuration?.() || 0);
               clockRef.current = { baseTime: nowTime, capturedAt: performance.now(), playing: true };
             } else if (e.data === YTState.PAUSED) {
+              setIsBuffering(false);
               setIsPlaying(false);
               clockRef.current = { baseTime: nowTime, capturedAt: performance.now(), playing: false };
+              try { localStorage.setItem('lumen_last_time', JSON.stringify(nowTime)); } catch {}
             } else if (e.data === YTState.ENDED) {
+              setIsBuffering(false);
               clockRef.current.playing = false;
               if (isLoopRef.current) {
                 e.target.seekTo(0, true);
@@ -523,21 +734,31 @@ export default function App() {
             }
           },
           onError: (e) => {
+            setIsBuffering(false);
             setIsPlaying(false);
             clockRef.current.playing = false;
-            if (e.data === 101 || e.data === 150) {
-              setEmbedError('Uploader blocked external playback for this video.');
-            } else {
-              setEmbedError('Could not play this track.');
-            }
+            const msg =
+              e.data === 101 || e.data === 150
+                ? 'Uploader blocked external playback for this video.'
+                : 'Could not play this track.';
+            startAutoSkipCountdown(msg);
           },
         },
       });
     } else if (playerReadyRef.current) {
-      playerRef.current.loadVideoById(currentTrack.id);
+      if (shouldAutoPlay) {
+        playerRef.current.loadVideoById(currentTrack.id, 0);
+      } else {
+        playerRef.current.cueVideoById(currentTrack.id, startAt);
+      }
+      if (isMutedRef.current) playerRef.current.mute();
+      else {
+        playerRef.current.unMute();
+        playerRef.current.setVolume(volumeRef.current);
+      }
     }
 
-    if (autoplayRef.current) {
+    if (autoplayRef.current && shouldAutoPlay) {
       const q = queueRef.current;
       const idx = q.findIndex((t) => t.id === currentTrack.id);
       if (q.length - idx <= 2) loadRadioTracks(currentTrack);
@@ -545,11 +766,17 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      controller.abort();
+      if (autoSkipTimerRef.current) {
+        clearInterval(autoSkipTimerRef.current);
+        autoSkipTimerRef.current = null;
+      }
     };
-  }, [currentTrack, ytApiReady, handleNext, loadRadioTracks]);
+  }, [currentTrack, ytApiReady, handleNext, loadRadioTracks, cancelAutoSkip]);
 
-  // 500ms clock anchor
+  // 500ms clock anchor + periodic position save
   useEffect(() => {
+    let ticks = 0;
     const interval = setInterval(() => {
       if (playerReadyRef.current && playerRef.current && isPlaying) {
         const t = playerRef.current.getCurrentTime?.() || 0;
@@ -557,6 +784,10 @@ export default function App() {
         clockRef.current = { baseTime: t, capturedAt: performance.now(), playing: true };
         if (!document.hidden) setCurrentTime(t);
         if (d > 0) setDuration(d);
+        ticks += 1;
+        if (ticks % 10 === 0) {
+          try { localStorage.setItem('lumen_last_time', JSON.stringify(t)); } catch {}
+        }
       }
     }, 500);
     return () => clearInterval(interval);
@@ -597,20 +828,26 @@ export default function App() {
     }
   }
 
-  const handleSelectTrack = useCallback((track, switchToPlayer = true) => {
+  const handleSelectTrack = useCallback((rawTrack, switchToPlayer = true) => {
+    const track = normalizeTrack(rawTrack);
+    hasUserInteractedRef.current = true;
+    cancelAutoSkip();
+    setCurrentTime(0);
+    setSeekTick((n) => n + 1);
     setQueue((prev) =>
       prev.some((t) => t.id === track.id) ? prev : [track, ...prev]
     );
     setCurrentTrack(track);
     if (switchToPlayer) setActiveView('player');
-  }, []);
+  }, [cancelAutoSkip]);
 
   const handlePlayFromDiscover = useCallback(
     (t) => handleSelectTrack(t, true),
     [handleSelectTrack]
   );
 
-  const handleAddToQueue = useCallback((track) => {
+  const handleAddToQueue = useCallback((rawTrack) => {
+    const track = normalizeTrack(rawTrack);
     setQueue((prev) =>
       prev.some((t) => t.id === track.id) ? prev : [...prev, track]
     );
@@ -633,30 +870,31 @@ export default function App() {
     });
   }, []);
 
+  // StrictMode-safe shuffle toggle (no side-effects inside state updater)
   const handleToggleShuffle = useCallback(() => {
-    setIsShuffle((prevShuffle) => {
-      if (!prevShuffle) {
-        const curQ = queueRef.current;
-        const cur = currentTrackRef.current;
-        unshuffledQueueRef.current = [...curQ];
-        const others = curQ.filter((t) => t.id !== cur?.id);
-        for (let i = others.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [others[i], others[j]] = [others[j], others[i]];
-        }
-        setQueue(cur ? [cur, ...others] : others);
-        return true;
-      } else {
-        if (unshuffledQueueRef.current.length) {
-          const curQ = queueRef.current;
-          const existingIds = new Set(curQ.map((t) => t.id));
-          const restored = unshuffledQueueRef.current.filter((t) => existingIds.has(t.id));
-          const extras = curQ.filter((t) => !restored.some((r) => r.id === t.id));
-          setQueue([...restored, ...extras]);
-        }
-        return false;
+    const prevShuffle = isShuffleRef.current;
+    const curQ = queueRef.current;
+    const cur = currentTrackRef.current;
+
+    if (!prevShuffle) {
+      unshuffledQueueRef.current = [...curQ];
+      const others = curQ.filter((t) => t.id !== cur?.id);
+      for (let i = others.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [others[i], others[j]] = [others[j], others[i]];
       }
-    });
+      setQueue(cur ? [cur, ...others] : others);
+      setIsShuffle(true);
+    } else {
+      if (unshuffledQueueRef.current.length) {
+        const existingIds = new Set(curQ.map((t) => t.id));
+        const restored = unshuffledQueueRef.current.filter((t) => existingIds.has(t.id));
+        const extras = curQ.filter((t) => !restored.some((r) => r.id === t.id));
+        setQueue([...restored, ...extras]);
+      }
+      unshuffledQueueRef.current = [];
+      setIsShuffle(false);
+    }
   }, []);
 
   const handleToggleLike = useCallback(() => {
@@ -665,7 +903,7 @@ export default function App() {
     setLikedSongs((prev) =>
       prev.some((t) => t.id === tr.id)
         ? prev.filter((t) => t.id !== tr.id)
-        : [tr, ...prev]
+        : [normalizeTrack(tr), ...prev]
     );
   }, []);
 
@@ -678,7 +916,7 @@ export default function App() {
       id: String(Date.now()),
       name,
       source: source || 'Imported',
-      tracks,
+      tracks: sanitizeTrackList(tracks),
     };
     setPlaylists((prev) => [newPl, ...prev]);
     return newPl;
@@ -688,7 +926,8 @@ export default function App() {
     setPlaylists((prev) => prev.filter((p) => p.id !== id));
   }, []);
 
-  const handleAddToPlaylist = useCallback((plId, track) => {
+  const handleAddToPlaylist = useCallback((plId, rawTrack) => {
+    const track = normalizeTrack(rawTrack);
     setPlaylists((prev) =>
       prev.map((p) =>
         p.id === plId && !p.tracks.some((t) => t.id === track.id)
@@ -698,23 +937,25 @@ export default function App() {
     );
   }, []);
 
-  const handlePlayPlaylist = useCallback((tracks, startTrack = null) => {
+  const handlePlayPlaylist = useCallback((rawTracks, startTrack = null) => {
+    const tracks = sanitizeTrackList(rawTracks);
     if (!tracks.length) return;
+    hasUserInteractedRef.current = true;
+    cancelAutoSkip();
+    unshuffledQueueRef.current = [];
     setIsShuffle(false);
+    setCurrentTime(0);
+    setSeekTick((n) => n + 1);
     setQueue(tracks);
-    setCurrentTrack(startTrack || tracks[0]);
+    setCurrentTrack(startTrack ? normalizeTrack(startTrack) : tracks[0]);
     setActiveView('player');
-  }, []);
+  }, [cancelAutoSkip]);
 
   // Listening Tarot / Mood Deck applier
   const handleApplyMoodDeck = useCallback(
     ({ card, tracks }) => {
       if (card?.mood) setMood(card.mood);
-      if (card?.lyricStyle) {
-        try {
-          localStorage.setItem('lumen_lyric_style', card.lyricStyle);
-        } catch {}
-      }
+      if (card?.lyricStyle) setLyricStyle(card.lyricStyle);
       if (tracks?.length) {
         handlePlayPlaylist(tracks);
       }
@@ -754,7 +995,7 @@ export default function App() {
     : false;
 
   return (
-    <div className="relative flex h-screen w-screen flex-col justify-between overflow-hidden">
+    <div className="relative flex h-dvh w-screen flex-col justify-between overflow-hidden">
       <audio ref={silentAudioRef} src={SILENT_AUDIO_URI} loop className="hidden" />
 
       <MiniPlayerPiP
@@ -774,13 +1015,13 @@ export default function App() {
       <div
         id="yt-player-wrapper"
         style={
-          videoBox
+          activeVideoBox
             ? {
                 position: 'fixed',
-                top: videoBox.top,
-                left: videoBox.left,
-                width: videoBox.width,
-                height: videoBox.height,
+                top: activeVideoBox.top,
+                left: activeVideoBox.left,
+                width: activeVideoBox.width,
+                height: activeVideoBox.height,
                 borderRadius: '16px',
                 overflow: 'hidden',
                 zIndex: 25,
@@ -809,7 +1050,7 @@ export default function App() {
       />
 
       {!cinemaMode && (
-        <header className="relative z-50 pt-5">
+        <header className="relative z-50 pt-4 sm:pt-5">
           <SpotlightSearch
             onSelectTrack={handlePlayFromDiscover}
             onAddToQueue={handleAddToQueue}
@@ -822,11 +1063,27 @@ export default function App() {
       )}
 
       {embedError && currentTrack && (
-        <div className="dynamic-island fixed top-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border-amber-400/35 px-4 py-2 text-xs text-amber-100">
+        <div className="dynamic-island fixed top-20 left-1/2 z-50 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-2xl border-amber-400/35 px-4 py-2 text-xs text-amber-100 sm:rounded-full sm:gap-3">
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-          <span>{embedError}</span>
+          <span>
+            {embedError}
+            {autoSkipIn > 0 ? ` Skipping in ${autoSkipIn}s...` : ''}
+          </span>
+          {autoSkipIn > 0 && (
+            <button
+              type="button"
+              onClick={cancelAutoSkip}
+              className="rounded-full border border-white/25 px-2.5 py-0.5 text-[11px] text-white/85 transition hover:bg-white/10"
+            >
+              Stay
+            </button>
+          )}
           <button
-            onClick={() => setExternalSearch(`${currentTrack.title} audio`)}
+            type="button"
+            onClick={() => {
+              cancelAutoSkip();
+              setExternalSearch(`${currentTrack.title} audio`);
+            }}
             className="rounded-full bg-white/20 px-3 py-0.5 font-semibold text-white transition hover:bg-white/30"
           >
             Find Working Upload
@@ -849,6 +1106,8 @@ export default function App() {
             currentTrackId={currentTrack?.id}
             onFeaturedChange={setFeaturedPreview}
             wrappedStats={wrappedStats}
+            offsetsMap={offsetsMap}
+            lyricStyle={lyricStyle}
             palette={palette}
             onRestoreBackup={handleRestoreBackup}
             onResetWrapped={handleResetWrapped}
@@ -856,7 +1115,7 @@ export default function App() {
           />
         </main>
       ) : cinemaMode ? (
-        <main className="flex flex-1 items-center justify-center px-6 pb-20 pt-8">
+        <main className="flex flex-1 items-center justify-center px-4 pb-20 pt-6 sm:px-6 sm:pt-8">
           <SyncedLyrics
             lyricsData={lyricsData}
             lyricsLoading={lyricsLoading}
@@ -881,10 +1140,12 @@ export default function App() {
             onToggleCinemaMode={handleExitCinema}
             palette={palette}
             onDisplayLyricsChange={setPipLyricsData}
+            lyricStyle={lyricStyle}
+            onLyricStyleChange={setLyricStyle}
           />
         </main>
       ) : (
-        <main className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-8 overflow-y-auto px-8 pb-24 pt-2 lg:grid-cols-12 lg:gap-16 lg:overflow-hidden">
+        <main className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-6 overflow-y-auto px-5 pb-24 pt-2 sm:gap-8 sm:px-8 lg:grid-cols-12 lg:gap-16 lg:overflow-hidden">
           <section className="lg:col-span-5">
             <AlbumStage
               track={currentTrack}
@@ -927,6 +1188,8 @@ export default function App() {
               onToggleCinemaMode={handleEnterCinema}
               palette={palette}
               onDisplayLyricsChange={setPipLyricsData}
+              lyricStyle={lyricStyle}
+              onLyricStyleChange={setLyricStyle}
             />
           </section>
         </main>
@@ -936,6 +1199,7 @@ export default function App() {
         <GlassDock
           track={currentTrack}
           isPlaying={isPlaying}
+          isBuffering={isBuffering}
           onTogglePlay={togglePlay}
           onNext={handleNext}
           onPrev={handlePrev}

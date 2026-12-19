@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Search,
   Plus,
@@ -8,6 +8,7 @@ import {
   ArrowUpLeft,
   Clock,
 } from 'lucide-react';
+import { normalizeTrack } from '../utils/thumb';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
@@ -50,6 +51,11 @@ export default function SpotlightSearch({
 
   const inputRef = useRef(null);
   const containerRef = useRef(null);
+  const searchAbortRef = useRef(null);
+
+  useEffect(() => {
+    return () => searchAbortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     try {
@@ -88,32 +94,76 @@ export default function SpotlightSearch({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const saveRecent = useCallback((term) => {
+    const clean = term.trim();
+    if (!clean || /^https?:\/\//i.test(clean)) return;
+    setRecentSearches((prev) =>
+      [clean, ...prev.filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(
+        0,
+        5
+      )
+    );
+  }, []);
+
+  const runSearch = useCallback(
+    async (searchTerm) => {
+      const q = searchTerm.trim();
+      if (!q) return;
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+
+      setQuery(q);
+      setMode('results');
+      setLoading(true);
+      setExpanded(true);
+      setActiveIdx(-1);
+      saveRecent(q);
+
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/search?q=${encodeURIComponent(q)}`,
+          { signal: controller.signal }
+        );
+        const data = await res.json();
+        if (!controller.signal.aborted) {
+          setResults((data.results || []).map(normalizeTrack));
+        }
+      } catch (err) {
+        if (err.name !== 'AbortError' && !controller.signal.aborted) {
+          console.error('Search error:', err);
+          setResults([]);
+        }
+      } finally {
+        if (searchAbortRef.current === controller) {
+          setLoading(false);
+        }
+      }
+    },
+    [saveRecent]
+  );
+
   // External search trigger (e.g., "Find Working Upload")
   useEffect(() => {
-    if (externalQuery) {
-      setExpanded(true);
-      setQuery(externalQuery);
+    if (!externalQuery) return;
+    const timer = setTimeout(() => {
       runSearch(externalQuery);
       onExternalQueryHandled?.();
-    }
-  }, [externalQuery]);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [externalQuery, onExternalQueryHandled, runSearch]);
 
   // Debounced live suggestions while typing
   useEffect(() => {
     if (!expanded || mode !== 'suggest') return;
 
     const trimmed = query.trim();
-    if (trimmed.length < 2 || /^https?:\/\//i.test(trimmed)) {
-      setSuggestions({ queries: [], tracks: [] });
-      setSuggestLoading(false);
-      setActiveIdx(-1);
-      return;
-    }
+    if (trimmed.length < 2 || /^https?:\/\//i.test(trimmed)) return;
 
     const controller = new AbortController();
-    setSuggestLoading(true);
 
     const timer = setTimeout(async () => {
+      setSuggestLoading(true);
       try {
         const res = await fetch(
           `${API_BASE}/api/suggest?q=${encodeURIComponent(trimmed)}`,
@@ -123,7 +173,7 @@ export default function SpotlightSearch({
         const data = await res.json();
         setSuggestions({
           queries: data.queries || [],
-          tracks: data.tracks || [],
+          tracks: (data.tracks || []).map(normalizeTrack),
         });
         setActiveIdx(-1);
       } catch (err) {
@@ -140,41 +190,6 @@ export default function SpotlightSearch({
       controller.abort();
     };
   }, [query, expanded, mode]);
-
-  function saveRecent(term) {
-    const clean = term.trim();
-    if (!clean || /^https?:\/\//i.test(clean)) return;
-    setRecentSearches((prev) =>
-      [clean, ...prev.filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(
-        0,
-        5
-      )
-    );
-  }
-
-  async function runSearch(searchTerm) {
-    const q = searchTerm.trim();
-    if (!q) return;
-    setQuery(q);
-    setMode('results');
-    setLoading(true);
-    setExpanded(true);
-    setActiveIdx(-1);
-    saveRecent(q);
-
-    try {
-      const res = await fetch(
-        `${API_BASE}/api/search?q=${encodeURIComponent(q)}`
-      );
-      const data = await res.json();
-      setResults(data.results || []);
-    } catch (err) {
-      console.error('Search error:', err);
-      setResults([]);
-    } finally {
-      setLoading(false);
-    }
-  }
 
   function handleSubmit(e) {
     e.preventDefault();
@@ -277,8 +292,14 @@ export default function SpotlightSearch({
                 type="text"
                 value={query}
                 onChange={(e) => {
-                  setQuery(e.target.value);
+                  const next = e.target.value;
+                  setQuery(next);
                   setMode('suggest');
+                  if (next.trim().length < 2 || /^https?:\/\//i.test(next.trim())) {
+                    setSuggestions({ queries: [], tracks: [] });
+                    setSuggestLoading(false);
+                    setActiveIdx(-1);
+                  }
                 }}
                 onKeyDown={handleInputKeyDown}
                 placeholder="Search any song, artist, or paste YouTube Music URL..."

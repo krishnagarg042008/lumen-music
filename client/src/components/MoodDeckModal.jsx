@@ -175,13 +175,18 @@ export default function MoodDeckModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    setError(null);
     const onKey = (e) => {
       if (e.key === 'Escape' && !loading) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, loading, onClose]);
+
+  const handleSafeClose = () => {
+    if (loading) return;
+    setError(null);
+    onClose();
+  };
 
   if (!isOpen) return null;
 
@@ -243,7 +248,7 @@ export default function MoodDeckModal({
 
   return (
     <div
-      onClick={() => !loading && onClose()}
+      onClick={handleSafeClose}
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 backdrop-blur-2xl"
     >
       <div
@@ -289,8 +294,9 @@ export default function MoodDeckModal({
               <Shuffle className="h-3 w-3" /> RESHUFFLE
             </button>
             <button
-              onClick={onClose}
+              onClick={handleSafeClose}
               disabled={loading}
+              aria-label="Close Listening Tarot modal"
               className="rounded-full p-2 text-white/45 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
             >
               <X className="h-4 w-4" />

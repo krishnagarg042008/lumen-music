@@ -157,7 +157,7 @@ function parseTimedLines(timedLines) {
   });
 }
 
-export async function fetchSyncedLyrics({ title, artist, duration, videoId }) {
+export async function fetchSyncedLyrics({ title, artist, duration, videoId, signal }) {
   try {
     const params = new URLSearchParams({
       title: title || '',
@@ -166,7 +166,7 @@ export async function fetchSyncedLyrics({ title, artist, duration, videoId }) {
       videoId: videoId || '',
     });
 
-    const res = await fetch(`${API_BASE}/api/lyrics?${params.toString()}`);
+    const res = await fetch(`${API_BASE}/api/lyrics?${params.toString()}`, { signal });
     if (!res.ok) throw new Error('Lyrics API failed');
     const data = await res.json();
 

@@ -1,4 +1,13 @@
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+import { proxiedCanvasThumbUrl } from './thumb';
+
+function safeReadJSON(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 export const DEFAULT_WRAPPED_STATS = {
   totalSeconds: 0,
@@ -90,7 +99,8 @@ export function computeWrappedSummary(
   stats,
   recentSongs = [],
   likedSongs = [],
-  tasteTags = []
+  tasteTags = [],
+  activeLyricStyle = null
 ) {
   const trackedList = Object.values(stats.tracks || {});
   const hasRealStats = trackedList.length > 0 && stats.totalSeconds >= 10;
@@ -153,7 +163,7 @@ export function computeWrappedSummary(
   });
 
   const timeInfo = getTimeSlotInfo(peakHour);
-  const favStyle = (() => {
+  const favStyle = activeLyricStyle || (() => {
     try {
       return localStorage.getItem('lumen_lyric_style') || 'editorial';
     } catch {
@@ -189,6 +199,9 @@ export function exportLumenBackup({
   recentSongs,
   playlists,
   wrappedStats,
+  tasteTags,
+  offsetsMap,
+  lyricStyle,
 }) {
   const payload = {
     app: 'Lumen Music',
@@ -199,12 +212,10 @@ export function exportLumenBackup({
       lumen_recent: recentSongs,
       lumen_playlists: playlists,
       lumen_wrapped_stats: wrappedStats,
-      lumen_taste_dna: JSON.parse(
-        localStorage.getItem('lumen_taste_dna') || '[]'
-      ),
-      lumen_offsets: JSON.parse(localStorage.getItem('lumen_offsets') || '{}'),
+      lumen_taste_dna: tasteTags ?? safeReadJSON('lumen_taste_dna', []),
+      lumen_offsets: offsetsMap ?? safeReadJSON('lumen_offsets', {}),
       lumen_lyric_style:
-        localStorage.getItem('lumen_lyric_style') || 'editorial',
+        lyricStyle || localStorage.getItem('lumen_lyric_style') || 'editorial',
     },
   };
 
@@ -227,9 +238,7 @@ function loadCanvasImage(url) {
     img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => resolve(null);
-    img.src = url.startsWith(`${API_BASE}/api/thumbnail`)
-      ? url
-      : `${API_BASE}/api/thumbnail?url=${encodeURIComponent(url)}`;
+    img.src = proxiedCanvasThumbUrl(url);
   });
 }
 

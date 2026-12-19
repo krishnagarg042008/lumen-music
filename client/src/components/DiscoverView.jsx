@@ -1,4 +1,4 @@
-import React, { lazy, memo, Suspense, useEffect, useState, useCallback } from 'react';
+import React, { lazy, memo, Suspense, useEffect, useState } from 'react';
 import {
   Play,
   Heart,
@@ -19,6 +19,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import MoodDeckModal from './MoodDeckModal';
+import { normalizeTrack } from '../utils/thumb';
 
 const WrappedView = lazy(() => import('./WrappedView'));
 
@@ -94,6 +95,8 @@ const DiscoverView = memo(function DiscoverView({
   currentTrackId,
   onFeaturedChange,
   wrappedStats,
+  offsetsMap,
+  lyricStyle,
   palette,
   onRestoreBackup,
   onResetWrapped,
@@ -109,13 +112,17 @@ const DiscoverView = memo(function DiscoverView({
   const [refreshSeed, setRefreshSeed] = useState(0);
   const [exploreRefreshSeed, setExploreRefreshSeed] = useState(0);
 
-  const [forYouTracks, setForYouTracks] = useState([]);
-  const [becauseShelf, setBecauseShelf] = useState(null);
-  const [learnedArtists, setLearnedArtists] = useState([]);
-  const [forYouLoading, setForYouLoading] = useState(true);
+  const [forYouState, setForYouState] = useState({
+    key: '',
+    tracks: [],
+    becauseShelf: null,
+    learnedArtists: [],
+  });
 
-  const [exploreTracks, setExploreTracks] = useState([]);
-  const [exploreLoading, setExploreLoading] = useState(false);
+  const [exploreState, setExploreState] = useState({
+    key: '',
+    tracks: [],
+  });
   const [loadingMore, setLoadingMore] = useState(false);
 
   const [plMode, setPlMode] = useState('import');
@@ -124,8 +131,24 @@ const DiscoverView = memo(function DiscoverView({
   const [pasteText, setPasteText] = useState('');
   const [pasteName, setPasteName] = useState('');
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
   const [importStatus, setImportStatus] = useState(null);
   const [expandedPlId, setExpandedPlId] = useState(null);
+
+  const likedRef = React.useRef(likedSongs);
+  const recentRef = React.useRef(recentSongs);
+  const tasteRef = React.useRef(tasteTags);
+  const loadMoreAbortRef = React.useRef(null);
+
+  useEffect(() => {
+    likedRef.current = likedSongs;
+    recentRef.current = recentSongs;
+    tasteRef.current = tasteTags;
+  }, [likedSongs, recentSongs, tasteTags]);
+
+  useEffect(() => {
+    return () => loadMoreAbortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('lumen_taste_dna', JSON.stringify(tasteTags));
@@ -136,15 +159,38 @@ const DiscoverView = memo(function DiscoverView({
     .join(',');
   const tasteKey = tasteTags.join('|');
   const forYouCacheKey = `${historyKey}|${tasteKey}|${refreshSeed}`;
+  const exploreCacheKey = `${activeMood}|${exploreRefreshSeed}`;
 
-  const fetchForYou = useCallback(async () => {
-    const cached = forYouMemoryCache.get(forYouCacheKey);
-    if (cached) {
-      setForYouTracks(cached.forYou);
-      setBecauseShelf(cached.becauseYouPlayed);
-      setLearnedArtists(cached.topArtists);
-      setForYouLoading(false);
-      if (cached.forYou[0]) onFeaturedChange?.(cached.forYou[0]);
+  const cachedForYou = forYouMemoryCache.get(forYouCacheKey);
+  const forYouTracks = cachedForYou
+    ? cachedForYou.forYou
+    : forYouState.key === forYouCacheKey
+    ? forYouState.tracks
+    : [];
+  const becauseShelf = cachedForYou
+    ? cachedForYou.becauseYouPlayed
+    : forYouState.key === forYouCacheKey
+    ? forYouState.becauseShelf
+    : null;
+  const learnedArtists = cachedForYou
+    ? cachedForYou.topArtists
+    : forYouState.key === forYouCacheKey
+    ? forYouState.learnedArtists
+    : [];
+  const forYouLoading = !cachedForYou && forYouState.key !== forYouCacheKey;
+
+  const cachedExplore = exploreMemoryCache.get(exploreCacheKey);
+  const exploreTracks = cachedExplore
+    ? cachedExplore
+    : exploreState.key === exploreCacheKey
+    ? exploreState.tracks
+    : [];
+  const exploreLoading = !cachedExplore && exploreState.key !== exploreCacheKey;
+
+  useEffect(() => {
+    if (section !== 'foryou') return;
+    if (cachedForYou) {
+      if (cachedForYou.forYou[0]) onFeaturedChange?.(cachedForYou.forYou[0]);
       return;
     }
 
@@ -154,65 +200,74 @@ const DiscoverView = memo(function DiscoverView({
       if (Array.isArray(saved)) excludeIds = saved;
     } catch {}
 
-    setForYouLoading(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/recommendations`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          likedTracks: likedSongs.slice(0, 12),
-          recentTracks: recentSongs.slice(0, 10),
-          tasteTags,
-          excludeIds,
-          limit: 21,
-        }),
+    const controller = new AbortController();
+    fetch(`${API_BASE}/api/recommendations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        likedTracks: likedRef.current.slice(0, 12),
+        recentTracks: recentRef.current.slice(0, 10),
+        tasteTags: tasteRef.current,
+        excludeIds,
+        limit: 21,
+      }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const tracks = (data.forYou || []).map(normalizeTrack);
+        const shelf = data.becauseYouPlayed
+          ? {
+              ...data.becauseYouPlayed,
+              tracks: (data.becauseYouPlayed.tracks || []).map(normalizeTrack),
+            }
+          : null;
+        const payload = {
+          forYou: tracks,
+          becauseYouPlayed: shelf,
+          topArtists: data.topArtists || [],
+        };
+        if (payload.forYou.length) {
+          if (forYouMemoryCache.size > 8) forYouMemoryCache.clear();
+          forYouMemoryCache.set(forYouCacheKey, payload);
+
+          try {
+            const newHeroId = payload.forYou[0]?.id;
+            const nextExcluded = [
+              ...(newHeroId ? [newHeroId] : []),
+              ...payload.forYou.slice(1, 4).map((t) => t.id),
+              ...excludeIds,
+            ];
+            const deduped = [...new Set(nextExcluded)].slice(0, 12);
+            localStorage.setItem('lumen_last_shown_ids', JSON.stringify(deduped));
+          } catch {}
+        }
+        setForYouState({
+          key: forYouCacheKey,
+          tracks: payload.forYou,
+          becauseShelf: payload.becauseYouPlayed,
+          learnedArtists: payload.topArtists,
+        });
+        if (payload.forYou[0]) onFeaturedChange?.(payload.forYou[0]);
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError' || controller.signal.aborted) return;
+        setForYouState({
+          key: forYouCacheKey,
+          tracks: [],
+          becauseShelf: null,
+          learnedArtists: [],
+        });
       });
-      const data = await res.json();
-      const payload = {
-        forYou: data.forYou || [],
-        becauseYouPlayed: data.becauseYouPlayed || null,
-        topArtists: data.topArtists || [],
-      };
-      if (payload.forYou.length) {
-        if (forYouMemoryCache.size > 8) forYouMemoryCache.clear();
-        forYouMemoryCache.set(forYouCacheKey, payload);
 
-        try {
-          const newHeroId = payload.forYou[0]?.id;
-          const nextExcluded = [
-            ...(newHeroId ? [newHeroId] : []),
-            ...payload.forYou.slice(1, 4).map((t) => t.id),
-            ...excludeIds,
-          ];
-          const deduped = [...new Set(nextExcluded)].slice(0, 12);
-          localStorage.setItem('lumen_last_shown_ids', JSON.stringify(deduped));
-        } catch {}
-      }
-      setForYouTracks(payload.forYou);
-      setBecauseShelf(payload.becauseYouPlayed);
-      setLearnedArtists(payload.topArtists);
-      if (payload.forYou[0]) onFeaturedChange?.(payload.forYou[0]);
-    } catch {
-      setForYouTracks([]);
-    } finally {
-      setForYouLoading(false);
-    }
-  }, [forYouCacheKey, onFeaturedChange]);
-
-  useEffect(() => {
-    if (section === 'foryou') fetchForYou();
-  }, [section, fetchForYou]);
-
-  const exploreCacheKey = `${activeMood}|${exploreRefreshSeed}`;
+    return () => controller.abort();
+  }, [section, forYouCacheKey, cachedForYou, onFeaturedChange]);
 
   useEffect(() => {
     if (section !== 'explore') return;
-
-    const cached = exploreMemoryCache.get(exploreCacheKey);
-    if (cached) {
-      setExploreTracks(cached);
-      setExploreLoading(false);
-      if (cached[0]) onFeaturedChange?.(cached[0]);
+    if (cachedExplore) {
+      if (cachedExplore[0]) onFeaturedChange?.(cachedExplore[0]);
       return;
     }
 
@@ -224,8 +279,7 @@ const DiscoverView = memo(function DiscoverView({
       if (Array.isArray(saved)) excludeIds = saved;
     } catch {}
 
-    let cancelled = false;
-    setExploreLoading(true);
+    const controller = new AbortController();
     const params = new URLSearchParams({
       mood: activeMood,
       limit: '26',
@@ -234,41 +288,41 @@ const DiscoverView = memo(function DiscoverView({
       params.set('exclude', excludeIds.slice(0, 12).join(','));
     }
 
-    fetch(`${API_BASE}/api/discover?${params.toString()}`)
+    fetch(`${API_BASE}/api/discover?${params.toString()}`, {
+      signal: controller.signal,
+    })
       .then((r) => r.json())
       .then((data) => {
-        if (!cancelled) {
-          const tracks = data.tracks || [];
-          if (tracks.length) {
-            if (exploreMemoryCache.size > 12) exploreMemoryCache.clear();
-            exploreMemoryCache.set(exploreCacheKey, tracks);
+        if (controller.signal.aborted) return;
+        const tracks = (data.tracks || []).map(normalizeTrack);
+        if (tracks.length) {
+          if (exploreMemoryCache.size > 12) exploreMemoryCache.clear();
+          exploreMemoryCache.set(exploreCacheKey, tracks);
 
-            try {
-              const seen = [...tracks.slice(0, 8).map((t) => t.id), ...excludeIds];
-              localStorage.setItem(
-                `lumen_explore_seen_${activeMood}`,
-                JSON.stringify([...new Set(seen)].slice(0, 18))
-              );
-            } catch {}
-          }
-          setExploreTracks(tracks);
-          if (tracks[0]) onFeaturedChange?.(tracks[0]);
+          try {
+            const seen = [...tracks.slice(0, 8).map((t) => t.id), ...excludeIds];
+            localStorage.setItem(
+              `lumen_explore_seen_${activeMood}`,
+              JSON.stringify([...new Set(seen)].slice(0, 18))
+            );
+          } catch {}
         }
+        setExploreState({ key: exploreCacheKey, tracks });
+        if (tracks[0]) onFeaturedChange?.(tracks[0]);
       })
-      .catch(() => {
-        if (!cancelled) setExploreTracks([]);
-      })
-      .finally(() => {
-        if (!cancelled) setExploreLoading(false);
+      .catch((err) => {
+        if (err.name === 'AbortError' || controller.signal.aborted) return;
+        setExploreState({ key: exploreCacheKey, tracks: [] });
       });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [section, activeMood, exploreCacheKey, onFeaturedChange]);
+    return () => controller.abort();
+  }, [section, activeMood, exploreCacheKey, cachedExplore, onFeaturedChange]);
 
   async function handleLoadMore() {
     if (loadingMore) return;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
     setLoadingMore(true);
 
     try {
@@ -279,21 +333,25 @@ const DiscoverView = memo(function DiscoverView({
           limit: '15',
           exclude: existingIds.slice(-45).join(','),
         });
-        const res = await fetch(`${API_BASE}/api/discover?${params.toString()}`);
+        const res = await fetch(`${API_BASE}/api/discover?${params.toString()}`, {
+          signal: controller.signal,
+        });
         const data = await res.json();
-        const incoming = (data.tracks || []).filter(
-          (t) => !existingIds.includes(t.id)
-        );
+        if (controller.signal.aborted) return;
+        const incoming = (data.tracks || [])
+          .map(normalizeTrack)
+          .filter((t) => !existingIds.includes(t.id));
         if (incoming.length) {
           const merged = [...exploreTracks, ...incoming];
-          setExploreTracks(merged);
           exploreMemoryCache.set(exploreCacheKey, merged);
+          setExploreState({ key: exploreCacheKey, tracks: merged });
         }
       } else if (section === 'foryou') {
         const existingIds = forYouTracks.map((t) => t.id);
         const res = await fetch(`${API_BASE}/api/recommendations`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             likedTracks: likedSongs.slice(0, 12),
             recentTracks: recentSongs.slice(0, 10),
@@ -303,21 +361,29 @@ const DiscoverView = memo(function DiscoverView({
           }),
         });
         const data = await res.json();
-        const incoming = (data.forYou || []).filter(
-          (t) => !existingIds.includes(t.id)
-        );
+        if (controller.signal.aborted) return;
+        const incoming = (data.forYou || [])
+          .map(normalizeTrack)
+          .filter((t) => !existingIds.includes(t.id));
         if (incoming.length) {
           const merged = [...forYouTracks, ...incoming];
-          setForYouTracks(merged);
           const prevCache = forYouMemoryCache.get(forYouCacheKey);
           if (prevCache) {
             forYouMemoryCache.set(forYouCacheKey, { ...prevCache, forYou: merged });
           }
+          setForYouState({
+            key: forYouCacheKey,
+            tracks: merged,
+            becauseShelf,
+            learnedArtists,
+          });
         }
       }
     } catch {}
     finally {
-      setLoadingMore(false);
+      if (loadMoreAbortRef.current === controller) {
+        setLoadingMore(false);
+      }
     }
   }
 
@@ -351,12 +417,14 @@ const DiscoverView = memo(function DiscoverView({
   async function handleImportSubmit(e) {
     e.preventDefault();
     setImportStatus(null);
+    setImportProgress('');
     const isPaste = plMode === 'paste';
     if (isPaste ? !pasteText.trim() : !importUrl.trim()) return;
 
     setImporting(true);
     try {
-      const res = await fetch(`${API_BASE}/api/import-playlist`, {
+      setImportProgress('Reading playlist...');
+      const extractRes = await fetch(`${API_BASE}/api/import-playlist/extract`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
@@ -365,14 +433,53 @@ const DiscoverView = memo(function DiscoverView({
             : { url: importUrl }
         ),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Import failed');
+      const extracted = await extractRes.json();
+      if (!extractRes.ok) throw new Error(extracted.error || 'Import failed');
 
-      const created = onImportPlaylist(data.name, data.tracks, data.source);
+      let matchedTracks = (extracted.tracks || []).map(normalizeTrack);
+
+      if (extracted.needsMatching && Array.isArray(extracted.rawTracks)) {
+        const rawList = extracted.rawTracks;
+        const batchSize = 8;
+        const seenIds = new Set();
+        const collected = [];
+
+        for (let i = 0; i < rawList.length; i += batchSize) {
+          const batch = rawList.slice(i, i + batchSize);
+          setImportProgress(
+            `Matching ${Math.min(i + batch.length, rawList.length)}/${rawList.length}...`
+          );
+          try {
+            const matchRes = await fetch(`${API_BASE}/api/import-playlist/match`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ rawTracks: batch }),
+            });
+            if (matchRes.ok) {
+              const matchData = await matchRes.json();
+              for (const t of matchData.tracks || []) {
+                const norm = normalizeTrack(t);
+                if (norm?.id && !seenIds.has(norm.id)) {
+                  seenIds.add(norm.id);
+                  collected.push(norm);
+                }
+              }
+            }
+          } catch {}
+        }
+
+        matchedTracks = collected;
+      }
+
+      if (!matchedTracks.length) {
+        throw new Error(`Could not match tracks from ${extracted.source} on YouTube Music.`);
+      }
+
+      const created = onImportPlaylist(extracted.name, matchedTracks, extracted.source);
       setExpandedPlId(created?.id || null);
       setImportStatus({
         type: 'ok',
-        msg: `Imported ${data.tracks.length}/${data.totalFound} tracks from ${data.source} into "${data.name}".`,
+        msg: `Imported ${matchedTracks.length}/${extracted.totalFound} tracks from ${extracted.source} into "${extracted.name}".`,
       });
       setImportUrl('');
       setPasteText('');
@@ -384,6 +491,7 @@ const DiscoverView = memo(function DiscoverView({
       });
     } finally {
       setImporting(false);
+      setImportProgress('');
     }
   }
 
@@ -612,6 +720,8 @@ const DiscoverView = memo(function DiscoverView({
               likedSongs={likedSongs}
               playlists={playlists}
               tasteTags={tasteTags}
+              offsetsMap={offsetsMap}
+              lyricStyle={lyricStyle}
               palette={palette}
               onPlayTrack={onPlayTrack}
               onPlayPlaylist={onPlayPlaylist}
@@ -1012,7 +1122,7 @@ const DiscoverView = memo(function DiscoverView({
                         {importing ? (
                           <>
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            MATCHING
+                            {importProgress || 'MATCHING'}
                           </>
                         ) : (
                           'IMPORT'
@@ -1054,7 +1164,7 @@ const DiscoverView = memo(function DiscoverView({
                         {importing ? (
                           <>
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            MATCHING TRACKS...
+                            {importProgress || 'MATCHING TRACKS...'}
                           </>
                         ) : (
                           'IMPORT SONGS'

@@ -32,6 +32,8 @@ export default function WrappedView({
   likedSongs,
   playlists,
   tasteTags,
+  offsetsMap,
+  lyricStyle,
   palette,
   onPlayTrack,
   onPlayPlaylist,
@@ -40,11 +42,12 @@ export default function WrappedView({
 }) {
   const [exporting, setExporting] = useState(null); // 'story' | 'square' | null
   const [backupNotice, setBackupNotice] = useState(null);
+  const [confirmingReset, setConfirmingReset] = useState(false);
   const fileInputRef = useRef(null);
 
   const summary = useMemo(
-    () => computeWrappedSummary(stats, recentSongs, likedSongs, tasteTags),
-    [stats, recentSongs, likedSongs, tasteTags]
+    () => computeWrappedSummary(stats, recentSongs, likedSongs, tasteTags, lyricStyle),
+    [stats, recentSongs, likedSongs, tasteTags, lyricStyle]
   );
 
   const topTrack = summary.topTracks[0];
@@ -65,6 +68,9 @@ export default function WrappedView({
       recentSongs,
       playlists,
       wrappedStats: stats,
+      tasteTags,
+      offsetsMap,
+      lyricStyle,
     });
     setBackupNotice('Backup downloaded safely.');
     setTimeout(() => setBackupNotice(null), 3500);
@@ -407,17 +413,40 @@ export default function WrappedView({
             className="hidden"
           />
 
-          <button
-            onClick={() => {
-              if (window.confirm('Reset Wrapped listening stats to zero?')) {
-                onResetStats?.();
-              }
-            }}
-            title="Reset Wrapped Stats"
-            className="rounded-full p-2 text-white/35 transition hover:bg-white/10 hover:text-red-300"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
+          {confirmingReset ? (
+            <div className="flex items-center gap-1.5 rounded-full border border-red-400/35 bg-red-500/15 px-2.5 py-1">
+              <span className="font-mono-hud text-[9.5px] tracking-[0.12em] text-red-200">
+                RESET STATS?
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onResetStats?.();
+                  setConfirmingReset(false);
+                }}
+                className="font-mono-hud rounded-full bg-red-400 px-2 py-0.5 text-[9.5px] font-semibold text-black transition hover:bg-red-300"
+              >
+                YES
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingReset(false)}
+                className="font-mono-hud rounded-full px-2 py-0.5 text-[9.5px] text-white/70 transition hover:text-white"
+              >
+                NO
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmingReset(true)}
+              title="Reset Wrapped Stats"
+              aria-label="Reset Wrapped Stats"
+              className="rounded-full p-2 text-white/35 transition hover:bg-white/10 hover:text-red-300"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </section>
     </div>

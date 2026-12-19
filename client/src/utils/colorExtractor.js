@@ -1,4 +1,4 @@
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+import { proxiedCanvasThumbUrl } from './thumb';
 
 export const DEFAULT_PALETTE = {
   primary: '99, 102, 241',
@@ -41,9 +41,7 @@ export function extractPalette(thumbnailUrl) {
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.src = thumbnailUrl.startsWith(`${API_BASE}/api/thumbnail`)
-      ? thumbnailUrl
-      : `${API_BASE}/api/thumbnail?url=${encodeURIComponent(thumbnailUrl)}`;
+    img.src = proxiedCanvasThumbUrl(thumbnailUrl);
 
     img.onload = () => {
       try {

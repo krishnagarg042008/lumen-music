@@ -56,13 +56,19 @@ const LiquidBackground = memo(function LiquidBackground({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d', { alpha: false });
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const mouse = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5 };
     const onMove = (e) => {
       mouse.tx = e.clientX / window.innerWidth;
       mouse.ty = e.clientY / window.innerHeight;
     };
-    window.addEventListener('mousemove', onMove, { passive: true });
+    if (!reduced) {
+      window.addEventListener('mousemove', onMove, { passive: true });
+    }
 
     let cur1 = [...targetRef.current.c1];
     let cur2 = [...targetRef.current.c2];
@@ -78,30 +84,31 @@ const LiquidBackground = memo(function LiquidBackground({
     const lerp = (a, b, f) => a + (b - a) * f;
 
     const render = (now) => {
-      rafId = requestAnimationFrame(render);
+      if (!reduced) rafId = requestAnimationFrame(render);
 
       // Pause GPU rendering completely when browser tab is in background
-      if (document.hidden) return;
+      if (!reduced && document.hidden) return;
 
       const tgt = targetRef.current;
       // 30fps while playing, 12fps while paused — identical look, huge battery win
       const minDelta = tgt.playing ? 33 : 80;
-      if (now - lastDraw < minDelta) return;
+      if (!reduced && now - lastDraw < minDelta) return;
       lastDraw = now;
 
       const w = canvas.width;
       const h = canvas.height;
 
+      const factor = reduced ? 1 : 0.06;
       for (let i = 0; i < 3; i++) {
-        cur1[i] = lerp(cur1[i], tgt.c1[i], 0.06);
-        cur2[i] = lerp(cur2[i], tgt.c2[i], 0.06);
-        cur3[i] = lerp(cur3[i], tgt.c3[i], 0.06);
+        cur1[i] = lerp(cur1[i], tgt.c1[i], factor);
+        cur2[i] = lerp(cur2[i], tgt.c2[i], factor);
+        cur3[i] = lerp(cur3[i], tgt.c3[i], factor);
       }
 
-      mouse.x = lerp(mouse.x, mouse.tx, 0.06);
-      mouse.y = lerp(mouse.y, mouse.ty, 0.06);
+      mouse.x = lerp(mouse.x, mouse.tx, factor);
+      mouse.y = lerp(mouse.y, mouse.ty, factor);
 
-      t += tgt.playing ? 0.015 : 0.005;
+      if (!reduced) t += tgt.playing ? 0.015 : 0.005;
       const pulse = tgt.playing
         ? 1 + Math.sin(t * 2.2) * 0.06 + Math.cos(t * 3.5) * 0.03
         : 0.92;
@@ -155,6 +162,11 @@ const LiquidBackground = memo(function LiquidBackground({
         ctx.fillRect(0, 0, w, h);
       }
     };
+
+    if (reduced) {
+      render(performance.now());
+      return undefined;
+    }
 
     rafId = requestAnimationFrame(render);
     return () => {

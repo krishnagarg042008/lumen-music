@@ -1,13 +1,50 @@
 const express = require('express');
 const cors = require('cors');
 const yts = require('yt-search');
+const {
+  isAllowedThumbnailUrl,
+  classifyPlaylistUrl,
+  buildProxiedThumbPath,
+  isAllowedOrigin,
+  hashTransformKey,
+  setEdgeCache,
+  createRateLimiter,
+  buildDiscoverQueryPools,
+} = require('./security');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
-const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+// Only use an explicit public origin when frontend/backend are hosted separately.
+// Otherwise emit relative `/api/thumbnail?...` URLs so Vercel prod, previews, and Vite proxy all work.
+const EXPLICIT_PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
 
-app.use(cors());
+app.set('trust proxy', 1);
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+  cors({
+    origin: (reqOrigin, cb) => {
+      if (isAllowedOrigin(reqOrigin, host)) return cb(null, true);
+      return cb(null, false);
+    },
+    methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: ['Content-Type'],
+    maxAge: 600,
+  })(req, res, (err) => {
+    if (err) return next(err);
+    if (origin && !isAllowedOrigin(origin, host)) {
+      return res.status(403).json({ error: 'Origin not allowed' });
+    }
+    next();
+  });
+});
+
 app.use(express.json({ limit: '2mb' }));
+
+const generalLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 180 });
+const heavyLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 45 });
+app.use('/api', generalLimiter);
 
 const YTM_HEADERS = {
   'Content-Type': 'application/json',
@@ -56,7 +93,7 @@ const searchCache = createTTLCache(250, 15 * 60 * 1000);
 const suggestCache = createTTLCache(200, 10 * 60 * 1000);
 const radioCache = createTTLCache(120, 30 * 60 * 1000);
 const lyricsCache = createTTLCache(300, 24 * 60 * 60 * 1000);
-const thumbCache = createTTLCache(120, 60 * 60 * 1000);
+const thumbCache = createTTLCache(40, 60 * 60 * 1000);
 const lyricsTransformCache = createTTLCache(80, 24 * 60 * 60 * 1000);
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
@@ -67,6 +104,28 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchPlaylistWithAllowedRedirects(initialUrl, expectedPlatform, options = {}, timeoutMs = 6000) {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop < 4; hop++) {
+    if (classifyPlaylistUrl(currentUrl) !== expectedPlatform) {
+      throw new Error('Playlist URL redirected to an unsupported host.');
+    }
+    const res = await fetchWithTimeout(
+      currentUrl,
+      { ...options, redirect: 'manual' },
+      timeoutMs
+    );
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) return res;
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error('Too many redirects while fetching playlist.');
 }
 
 function extractVideoId(input) {
@@ -83,10 +142,7 @@ function extractVideoId(input) {
 }
 
 function proxiedThumb(rawUrl, videoId) {
-  const params = new URLSearchParams();
-  if (videoId) params.set('vid', videoId);
-  if (rawUrl) params.set('url', rawUrl);
-  return `${PUBLIC_URL}/api/thumbnail?${params.toString()}`;
+  return buildProxiedThumbPath(rawUrl, videoId, EXPLICIT_PUBLIC_URL);
 }
 
 function parseDurationToSeconds(str) {
@@ -387,13 +443,14 @@ async function importYouTubePlaylist(urlStr) {
   };
 }
 
-async function importSpotifyPlaylist(urlStr) {
+async function importSpotifyPlaylist(urlStr, { extractOnly = false } = {}) {
   const match = urlStr.match(/open\.spotify\.com\/(?:intl-[a-z]+\/)?(playlist|album)\/([a-zA-Z0-9]+)/i);
   if (!match) throw new Error('Paste a valid Spotify playlist or album link.');
   const [, type, id] = match;
 
-  const res = await fetchWithTimeout(
+  const res = await fetchPlaylistWithAllowedRedirects(
     `https://open.spotify.com/embed/${type}/${id}`,
+    'spotify',
     {
       headers: {
         'User-Agent': YTM_HEADERS['User-Agent'],
@@ -425,20 +482,32 @@ async function importSpotifyPlaylist(urlStr) {
     }))
     .filter((t) => t.title);
 
+  const name = decodeHtmlEntities(entity?.name || entity?.title || 'Spotify Import');
+  if (extractOnly) {
+    return {
+      name,
+      source: 'Spotify',
+      totalFound: rawTracks.length,
+      rawTracks: rawTracks.slice(0, 80),
+      needsMatching: true,
+    };
+  }
+
   const tracks = await matchRawTracksOnYTM(rawTracks, 80);
   if (!tracks.length) throw new Error('Could not match Spotify tracks on YouTube Music.');
 
   return {
-    name: decodeHtmlEntities(entity?.name || entity?.title || 'Spotify Import'),
+    name,
     source: 'Spotify',
     totalFound: rawTracks.length,
     tracks,
   };
 }
 
-async function importAppleMusicPlaylist(urlStr) {
-  const res = await fetchWithTimeout(
+async function importAppleMusicPlaylist(urlStr, { extractOnly = false } = {}) {
+  const res = await fetchPlaylistWithAllowedRedirects(
     urlStr,
+    'apple',
     {
       headers: {
         'User-Agent': YTM_HEADERS['User-Agent'],
@@ -542,6 +611,16 @@ async function importAppleMusicPlaylist(urlStr) {
     throw new Error('Apple Music blocked tracklist preview for this link. Try the "Paste List" tab instead!');
   }
 
+  if (extractOnly) {
+    return {
+      name: playlistName,
+      source: 'Apple Music',
+      totalFound: rawTracks.length,
+      rawTracks: rawTracks.slice(0, 80),
+      needsMatching: true,
+    };
+  }
+
   const tracks = await matchRawTracksOnYTM(rawTracks, 80);
   if (!tracks.length) throw new Error('Could not match Apple Music tracks on YouTube Music.');
 
@@ -570,7 +649,7 @@ function parseCsvRow(line) {
   return cols;
 }
 
-async function importRawTextPlaylist(rawText, customName) {
+async function importRawTextPlaylist(rawText, customName, { extractOnly = false } = {}) {
   const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!lines.length) throw new Error('Paste at least one song.');
 
@@ -598,11 +677,24 @@ async function importRawTextPlaylist(rawText, customName) {
     }
   }
 
+  if (!rawTracks.length) throw new Error('Could not parse any songs from the pasted list.');
+
+  const name = (customName || '').trim() || 'Imported Mix';
+  if (extractOnly) {
+    return {
+      name,
+      source: 'Custom List',
+      totalFound: rawTracks.length,
+      rawTracks: rawTracks.slice(0, 80),
+      needsMatching: true,
+    };
+  }
+
   const tracks = await matchRawTracksOnYTM(rawTracks, 80);
   if (!tracks.length) throw new Error('Could not match any songs from the pasted list.');
 
   return {
-    name: (customName || '').trim() || 'Imported Mix',
+    name,
     source: 'Custom List',
     totalFound: rawTracks.length,
     tracks,
@@ -880,43 +972,81 @@ async function fetchFromYTMusicNative(videoId) {
 
 // ---------------- ROUTES ----------------
 
-app.post('/api/import-playlist', async (req, res) => {
+async function handleImportPlaylistRequest(req, res, { extractOnly = false } = {}) {
+  setEdgeCache(res, 0);
   const { url = '', rawText = '', customName = '' } = req.body || {};
 
   try {
-    if (rawText && rawText.trim()) {
-      const imported = await importRawTextPlaylist(rawText, customName);
+    if (typeof rawText === 'string' && rawText.trim()) {
+      const imported = await importRawTextPlaylist(rawText, customName, { extractOnly });
       return res.json(imported);
     }
 
-    const trimmedUrl = url.trim();
+    const trimmedUrl = typeof url === 'string' ? url.trim() : '';
     if (!trimmedUrl) {
       return res.status(400).json({ error: 'Please paste a playlist URL or song list.' });
     }
 
+    const platform = classifyPlaylistUrl(trimmedUrl);
     let imported;
-    if (/youtube\.com|youtu\.be|music\.youtube\.com/i.test(trimmedUrl)) {
+    if (platform === 'youtube') {
       imported = await importYouTubePlaylist(trimmedUrl);
-    } else if (/open\.spotify\.com/i.test(trimmedUrl)) {
-      imported = await importSpotifyPlaylist(trimmedUrl);
-    } else if (/music\.apple\.com/i.test(trimmedUrl)) {
-      imported = await importAppleMusicPlaylist(trimmedUrl);
+      if (extractOnly) imported.needsMatching = false;
+    } else if (platform === 'spotify') {
+      imported = await importSpotifyPlaylist(trimmedUrl, { extractOnly });
+    } else if (platform === 'apple') {
+      imported = await importAppleMusicPlaylist(trimmedUrl, { extractOnly });
     } else {
       return res.status(400).json({
-        error: 'Unsupported link. Paste a YouTube Music, Spotify, or Apple Music playlist URL.',
+        error: 'Unsupported link. Paste a valid https:// YouTube Music, Spotify, or Apple Music playlist URL.',
       });
     }
 
-    if (customName && customName.trim()) imported.name = customName.trim();
+    if (typeof customName === 'string' && customName.trim()) {
+      imported.name = customName.trim();
+    }
     res.json(imported);
   } catch (err) {
     console.error('Playlist import error:', err.message);
     res.status(400).json({ error: err.message || 'Failed to import playlist.' });
   }
+}
+
+app.post('/api/import-playlist/extract', heavyLimiter, (req, res) =>
+  handleImportPlaylistRequest(req, res, { extractOnly: true })
+);
+
+app.post('/api/import-playlist/match', heavyLimiter, async (req, res) => {
+  setEdgeCache(res, 0);
+  const { rawTracks = [] } = req.body || {};
+  if (!Array.isArray(rawTracks) || !rawTracks.length) {
+    return res.json({ tracks: [] });
+  }
+  const sanitized = rawTracks
+    .slice(0, 15)
+    .map((t) => ({
+      title: typeof t?.title === 'string' ? t.title.slice(0, 200) : '',
+      artist: typeof t?.artist === 'string' ? t.artist.slice(0, 200) : '',
+    }))
+    .filter((t) => t.title.trim());
+
+  if (!sanitized.length) return res.json({ tracks: [] });
+
+  try {
+    const tracks = await matchRawTracksOnYTM(sanitized, 15);
+    res.json({ tracks });
+  } catch (err) {
+    console.error('Playlist match batch error:', err.message);
+    res.status(500).json({ error: 'Failed to match track batch.' });
+  }
 });
 
+app.post('/api/import-playlist', heavyLimiter, (req, res) =>
+  handleImportPlaylistRequest(req, res, { extractOnly: false })
+);
+
 app.get('/api/search', async (req, res) => {
-  const query = req.query.q;
+  const query = typeof req.query.q === 'string' ? req.query.q : '';
   if (!query || !query.trim()) {
     return res.status(400).json({ error: 'Query is required' });
   }
@@ -925,6 +1055,7 @@ app.get('/api/search', async (req, res) => {
     const videoId = extractVideoId(query);
     if (videoId) {
       const video = await yts({ videoId });
+      setEdgeCache(res, 3600, 86400);
       return res.json({
         results: [
           {
@@ -958,22 +1089,29 @@ app.get('/api/search', async (req, res) => {
       }));
     }
 
+    if (results.length) setEdgeCache(res, 900, 3600);
+    else setEdgeCache(res, 0);
     res.json({ results });
   } catch (err) {
     console.error('Search error:', err.message);
+    setEdgeCache(res, 0);
     res.status(500).json({ error: 'Failed to search music' });
   }
 });
 
 app.get('/api/suggest', async (req, res) => {
-  const input = (req.query.q || '').trim();
+  const input = (typeof req.query.q === 'string' ? req.query.q : '').trim();
   if (!input || input.length < 2) {
+    setEdgeCache(res, 3600);
     return res.json({ queries: [], tracks: [] });
   }
 
   const cacheKey = input.toLowerCase();
   const cached = suggestCache.get(cacheKey);
-  if (cached) return res.json(cached);
+  if (cached) {
+    setEdgeCache(res, 600, 1800);
+    return res.json(cached);
+  }
 
   let queries = [];
   let tracks = [];
@@ -1022,14 +1160,19 @@ app.get('/api/suggest', async (req, res) => {
   }
 
   const payload = { queries, tracks };
-  if (queries.length || tracks.length) suggestCache.set(cacheKey, payload);
+  if (queries.length || tracks.length) {
+    suggestCache.set(cacheKey, payload);
+    setEdgeCache(res, 600, 1800);
+  } else {
+    setEdgeCache(res, 0);
+  }
   res.json(payload);
 });
 
 const TASTE_QUERY_MAP = {
   'Bollywood Romantic': [
     'arijit singh atif aslam bollywood romantic songs',
-    'vishal mishra jubain nautiyal hindi love hits',
+    'vishal mishra jubin nautiyal hindi love hits',
     'pritam mithoon soulful bollywood romantic',
   ],
   'Punjabi Hits': [
@@ -1080,6 +1223,7 @@ const TASTE_QUERY_MAP = {
 };
 
 app.post('/api/recommendations', async (req, res) => {
+  setEdgeCache(res, 0);
   const {
     likedTracks = [],
     recentTracks = [],
@@ -1224,7 +1368,9 @@ app.post('/api/recommendations', async (req, res) => {
 
 app.get('/api/radio', async (req, res) => {
   const { videoId, title = '', artist = '' } = req.query;
-  if (!videoId) return res.status(400).json({ error: 'videoId required' });
+  if (!videoId || typeof videoId !== 'string') {
+    return res.status(400).json({ error: 'videoId required' });
+  }
 
   try {
     let tracks = await fetchYTMusicRadio(videoId);
@@ -1233,64 +1379,18 @@ app.get('/api/radio', async (req, res) => {
         (t) => t.id !== videoId
       );
     }
+    if (tracks.length) setEdgeCache(res, 1800, 7200);
+    else setEdgeCache(res, 0);
     res.json({ tracks });
   } catch (err) {
     console.error('Radio error:', err.message);
+    setEdgeCache(res, 0);
     res.json({ tracks: [] });
   }
 });
 
 // ---------------- MULTI-POOL ENDLESS EXPLORE ENGINE ----------------
-const DISCOVER_QUERY_POOLS = {
-  trending: [
-    'top hindi viral trending songs 2026',
-    'trending punjabi hit songs 2026',
-    'instagram reels viral hindi punjabi songs',
-    'top global english pop hits 2026',
-    'new bollywood blockbuster hit songs 2026',
-    'indian indie pop viral songs 2026',
-  ],
-  latenight: [
-    'late night drive aesthetic chill hindi songs',
-    'midnight romantic bollywood calm songs',
-    'late night english r&b chill vibes',
-    'arijit singh atif aslam soulful night hits',
-    'chill punjabi night drive aesthetic songs',
-    'anuv jain prateek kuhad indie night songs',
-  ],
-  bollywood: [
-    'best bollywood romantic hits arijit singh',
-    '2000s bollywood evergreen hits kk pritam',
-    'shreya ghoshal sonu nigam bollywood hits',
-    'new bollywood hit songs 2025 2026',
-    'emraan hashmi mohit chauhan bollywood classics',
-    'bollywood heartbreak soulful sad hits',
-  ],
-  punjabi: [
-    'karan aujla diljit dosanjh top punjabi hits',
-    'shubh ap dhillon cheema y punjabi songs',
-    'sidhu moose wala parmish verma punjabi hits',
-    'new punjabi trending songs 2026',
-    'dhanda nyoliwala haryanvi punjabi bangers',
-    'punjabi romantic chill hit songs',
-  ],
-  lofi: [
-    'hindi lofi slowed reverb chill songs',
-    'bollywood aesthetic lofi night mix',
-    'punjabi lofi chill slowed reverb',
-    '90s bollywood lofi chill remix',
-    'study chillhop instrumental lofi beats',
-    'rainy night hindi lofi songs',
-  ],
-  hype: [
-    'phonk gym workout high energy bass songs',
-    'indian hip hop dhh seedhe maut krsna divine',
-    'high energy punjabi gym workout songs',
-    'hype english rap travis scott metro boomin',
-    'bollywood party dance club bangers',
-    'hard workout motivation rap bass songs',
-  ],
-};
+const DISCOVER_QUERY_POOLS = buildDiscoverQueryPools();
 
 app.get('/api/discover', async (req, res) => {
   const mood = req.query.mood || 'trending';
@@ -1356,9 +1456,12 @@ app.get('/api/discover', async (req, res) => {
       mergeBuckets(radioBuckets);
     }
 
+    if (collected.length) setEdgeCache(res, 600, 1800);
+    else setEdgeCache(res, 0);
     res.json({ mood, tracks: collected });
   } catch (err) {
     console.error('Discover error:', err.message);
+    setEdgeCache(res, 0);
     res.json({ mood, tracks: [] });
   }
 });
@@ -1366,10 +1469,17 @@ app.get('/api/discover', async (req, res) => {
 app.get('/api/lyrics', async (req, res) => {
   const { title = '', artist = '', videoId = '' } = req.query;
   const duration = Number(req.query.duration || 0);
-  const cacheKey = videoId || `${title.toLowerCase()}|${artist.toLowerCase()}`;
+  const cacheKey = videoId || `${String(title).toLowerCase()}|${String(artist).toLowerCase()}`;
 
   const cached = lyricsCache.get(cacheKey);
-  if (cached) return res.json(cached);
+  if (cached) {
+    setEdgeCache(
+      res,
+      cached.format === 'none' ? 300 : 86400,
+      cached.format === 'none' ? 0 : 604800
+    );
+    return res.json(cached);
+  }
 
   try {
     const [lrcRes, neteaseRes, ytmRes] = await Promise.all([
@@ -1394,9 +1504,15 @@ app.get('/api/lyrics', async (req, res) => {
       result,
       result.format === 'none' ? 5 * 60 * 1000 : 24 * 60 * 60 * 1000
     );
+    setEdgeCache(
+      res,
+      result.format === 'none' ? 300 : 86400,
+      result.format === 'none' ? 0 : 604800
+    );
     res.json(result);
   } catch (err) {
     console.error('Lyrics endpoint error:', err.message);
+    setEdgeCache(res, 0);
     res.json({ format: 'none', source: 'None' });
   }
 });
@@ -1432,14 +1548,16 @@ async function googleTranslateChunk(lines, mode) {
   return translated.split('\n').map((s) => s.trim());
 }
 
-app.post('/api/transform-lyrics', async (req, res) => {
+app.post('/api/transform-lyrics', heavyLimiter, async (req, res) => {
+  setEdgeCache(res, 0);
   const { lines = [], mode = 'romanize' } = req.body || {};
   if (!Array.isArray(lines) || !lines.length) return res.json({ lines: [] });
   if (mode !== 'romanize' && mode !== 'translate') {
     return res.status(400).json({ error: 'Invalid mode' });
   }
 
-  const cacheKey = `${mode}:${lines.slice(0, 80).join('|')}`;
+  const safeLines = lines.slice(0, 250).map((l) => (typeof l === 'string' ? l : ''));
+  const cacheKey = hashTransformKey(mode, safeLines);
   const cached = lyricsTransformCache.get(cacheKey);
   if (cached) return res.json({ lines: cached });
 
@@ -1447,8 +1565,8 @@ app.post('/api/transform-lyrics', async (req, res) => {
     const output = [];
     const batchSize = 14;
 
-    for (let i = 0; i < lines.length; i += batchSize) {
-      const chunk = lines.slice(i, i + batchSize);
+    for (let i = 0; i < safeLines.length; i += batchSize) {
+      const chunk = safeLines.slice(i, i + batchSize);
       try {
         const result = await googleTranslateChunk(chunk, mode);
         if (result.length === chunk.length) {
@@ -1472,41 +1590,34 @@ app.post('/api/transform-lyrics', async (req, res) => {
     res.json({ lines: output });
   } catch (err) {
     console.error('Lyrics transform error:', err.message);
-    res.json({ lines });
+    res.json({ lines: safeLines });
   }
 });
 
-// Cached Multi-Fallback Cover Proxy
+// Cached Multi-Fallback Cover Proxy (SSRF-safe allowlist + CDN caching)
 app.get('/api/thumbnail', async (req, res) => {
-  const imageUrl = req.query.url || '';
-  const vid = req.query.vid || '';
+  const imageUrl = typeof req.query.url === 'string' ? req.query.url : '';
+  const vid = typeof req.query.vid === 'string' ? req.query.vid : '';
   const cacheKey = `${vid}|${imageUrl}`;
 
   const cached = thumbCache.get(cacheKey);
   if (cached) {
     res.setHeader('Content-Type', cached.contentType);
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+    res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=604800, immutable');
     return res.send(cached.buffer);
   }
 
   const candidates = [];
-  if (imageUrl) {
-    try {
-      const parsed = new URL(imageUrl);
-      const h = parsed.hostname;
-      const allowed =
-        h.endsWith('googleusercontent.com') ||
-        h.endsWith('ytimg.com') ||
-        h.endsWith('youtube.com') ||
-        h.endsWith('ggpht.com');
-      if (allowed) {
-        if (h.endsWith('googleusercontent.com') && /=w\d+-h\d+/.test(imageUrl)) {
-          candidates.push(imageUrl.replace(/=w\d+-h\d+.*$/, '=w544-h544-l90-rj'));
-        }
-        candidates.push(imageUrl);
-      }
-    } catch {}
+  if (imageUrl && isAllowedThumbnailUrl(imageUrl)) {
+    const parsed = new URL(imageUrl);
+    const h = parsed.hostname.toLowerCase();
+    if (
+      (h === 'googleusercontent.com' || h.endsWith('.googleusercontent.com')) &&
+      /=w\d+-h\d+/.test(imageUrl)
+    ) {
+      candidates.push(imageUrl.replace(/=w\d+-h\d+.*$/, '=w544-h544-l90-rj'));
+    }
+    candidates.push(imageUrl);
   }
 
   if (/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
@@ -1514,8 +1625,14 @@ app.get('/api/thumbnail', async (req, res) => {
     candidates.push(`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
   }
 
+  if (!candidates.length) {
+    setEdgeCache(res, 0);
+    return res.status(400).send('Invalid thumbnail parameters');
+  }
+
   for (const target of candidates) {
     try {
+      if (!isAllowedThumbnailUrl(target)) continue;
       const response = await fetchWithTimeout(
         target,
         { headers: { 'User-Agent': YTM_HEADERS['User-Agent'] } },
@@ -1526,22 +1643,30 @@ app.get('/api/thumbnail', async (req, res) => {
       if (!contentType.startsWith('image/')) continue;
 
       const arrayBuffer = await response.arrayBuffer();
-      if (arrayBuffer.byteLength < 500) continue;
+      if (arrayBuffer.byteLength < 500 || arrayBuffer.byteLength > 5 * 1024 * 1024) continue;
 
       const buffer = Buffer.from(arrayBuffer);
       thumbCache.set(cacheKey, { buffer, contentType });
 
       res.setHeader('Content-Type', contentType);
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=604800, immutable');
       return res.send(buffer);
     } catch {}
   }
 
+  setEdgeCache(res, 60);
   res.status(404).send('Thumbnail unavailable');
 });
 
 app.get('/', (req, res) => res.json({ status: 'ok', app: 'Lumen API' }));
+
+app.use((err, req, res, _next) => {
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON request body.' });
+  }
+  console.error('Unhandled API error:', err?.message || err);
+  res.status(500).json({ error: 'Internal Server Error' });
+});
 
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {

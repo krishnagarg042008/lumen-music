@@ -184,3 +184,12 @@ input[type='range'].glass-range::-webkit-slider-thumb {
 input[type='range'].glass-range:hover::-webkit-slider-thumb {
   transform: scale(1.25);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-watermark,
+  .eq-bar,
+  .kinetic-enter,
+  .terminal-cursor {
+    animation: none !important;
+  }
+}

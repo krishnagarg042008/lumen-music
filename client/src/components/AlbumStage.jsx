@@ -38,10 +38,13 @@ const AlbumStage = memo(function AlbumStage({
   playlists = [],
   onAddToPlaylist,
 }) {
-  const [imgIdx, setImgIdx] = useState(0);
+  const [imgState, setImgState] = useState({ key: '', idx: 0 });
   const [menuOpen, setMenuOpen] = useState(false);
   const [justAddedId, setJustAddedId] = useState(null);
   const menuRef = useRef(null);
+
+  const trackKey = `${track?.id || ''}|${track?.thumbnail || ''}`;
+  const imgIdx = imgState.key === trackKey ? imgState.idx : 0;
 
   const coverCandidates = useMemo(() => {
     if (!track) return [];
@@ -58,11 +61,7 @@ const AlbumStage = memo(function AlbumStage({
       }
     }
     return list;
-  }, [track?.id, track?.thumbnail]);
-
-  useEffect(() => {
-    setImgIdx(0);
-  }, [track?.id, track?.thumbnail]);
+  }, [track]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -80,14 +79,20 @@ const AlbumStage = memo(function AlbumStage({
   const activeSrc = coverCandidates[imgIdx] || null;
 
   function handleImgError() {
-    setImgIdx((prev) => prev + 1);
+    setImgState((prev) => ({
+      key: trackKey,
+      idx: (prev.key === trackKey ? prev.idx : 0) + 1,
+    }));
   }
 
   function handleImgLoad(e) {
     // Catch YouTube's tiny 120x90 grey placeholder thumbnail and jump to next fallback
     const { naturalWidth, naturalHeight } = e.currentTarget;
     if (naturalWidth <= 120 && naturalHeight <= 90) {
-      setImgIdx((prev) => prev + 1);
+      setImgState((prev) => ({
+        key: trackKey,
+        idx: (prev.key === trackKey ? prev.idx : 0) + 1,
+      }));
     }
   }
 
@@ -100,7 +105,7 @@ const AlbumStage = memo(function AlbumStage({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[380px] flex-col items-center lg:items-start">
+    <div className="mx-auto flex w-full max-w-[260px] flex-col items-center sm:max-w-[340px] lg:max-w-[380px] lg:items-start">
       {/* Album Artwork / Video Slot Container */}
       <div className="relative w-full">
         {/* Soft Ambient Glow Behind Cover */}
@@ -177,6 +182,8 @@ const AlbumStage = memo(function AlbumStage({
             type="button"
             onClick={onToggleLike}
             title={isLiked ? 'Remove from Liked' : 'Like Track'}
+            aria-label={isLiked ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
+            aria-pressed={isLiked}
             className={`rounded-full p-2 transition ${
               isLiked
                 ? 'bg-pink-500/15 text-pink-400 hover:bg-pink-500/25'
@@ -194,6 +201,8 @@ const AlbumStage = memo(function AlbumStage({
             type="button"
             onClick={() => setMenuOpen((o) => !o)}
             title="Stage Options"
+            aria-label="Open stage options"
+            aria-expanded={menuOpen}
             className={`rounded-full p-2 transition ${
               menuOpen
                 ? 'bg-white/15 text-white'
