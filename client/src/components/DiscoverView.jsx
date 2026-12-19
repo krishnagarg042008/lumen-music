@@ -22,7 +22,7 @@ import MoodDeckModal from './MoodDeckModal';
 
 const WrappedView = lazy(() => import('./WrappedView'));
 
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
 const forYouMemoryCache = new Map();
 const exploreMemoryCache = new Map();

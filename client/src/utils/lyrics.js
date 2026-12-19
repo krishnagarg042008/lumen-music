@@ -1,4 +1,4 @@
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/$/, '');
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
 // Builds realistic word-by-word start/end timestamps for any line
 export function buildWeightedWords(text, lineStart, lineEnd) {
